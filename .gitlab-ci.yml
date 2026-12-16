@@ -79,26 +79,29 @@ opengrep:
     # The rule set opengrep.yml pins.
     OPENGREP_RULES_SHA: f1d2b562b414783763fd02a6ed2736eaed622efa
   script:
-    # Binary and rules go outside the checkout, so the scan never sees them.
+    # The binary goes outside the checkout, so the scan never sees it.
     - tools="$(mktemp -d)"
     - |
       curl --fail --location --silent --show-error --output "${tools}/opengrep" \
         "${CI_API_V4_URL}/projects/meddlin%2Fci-tools/packages/generic/opengrep/${OPENGREP_VERSION}/${OPENGREP_ASSET}"
       echo "${OPENGREP_SHA256}  ${tools}/opengrep" | sha256sum --check
       chmod +x "${tools}/opengrep"
+    # The rules go in .opengrep-rules, as in opengrep.yml: Opengrep names each rule after the relative path of its
+    # config, and both --exclude-rule below and the code's `nosemgrep:` comments use the `opengrep-rules.` names.
     # Only the two rule directories the scan uses, from a single commit: a small fetch even from GitHub.
     - |
-      git init -q "${tools}/rules"
-      git -C "${tools}/rules" remote add origin https://github.com/opengrep/opengrep-rules.git
-      git -C "${tools}/rules" sparse-checkout set typescript javascript
-      git -C "${tools}/rules" fetch -q --depth 1 --filter=blob:none origin "${OPENGREP_RULES_SHA}"
-      git -C "${tools}/rules" checkout -q FETCH_HEAD
+      git init -q .opengrep-rules
+      git -C .opengrep-rules remote add origin https://github.com/opengrep/opengrep-rules.git
+      git -C .opengrep-rules sparse-checkout set typescript javascript
+      git -C .opengrep-rules fetch -q --depth 1 --filter=blob:none origin "${OPENGREP_RULES_SHA}"
+      git -C .opengrep-rules checkout -q FETCH_HEAD
     # Tests are not shipped, and the i18next rule is a portability nudge that flags every user-facing string in
     # the English-only apps.
     - |
       "${tools}/opengrep" scan \
-        --config "${tools}/rules/typescript" \
-        --config "${tools}/rules/javascript" \
+        --config .opengrep-rules/typescript \
+        --config .opengrep-rules/javascript \
+        --exclude .opengrep-rules \
         --exclude node_modules \
         --exclude dist \
         --exclude '*.test.ts' \
