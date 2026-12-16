@@ -86,6 +86,11 @@ Native installers (macOS `.pkg`, Debian `.deb`, Windows `.exe`) are built by `sc
 commented out to save Actions minutes). Releases are currently built and uploaded by hand — see
 `docs/installers.md`.
 
+The code is also on a self-hosted GitLab (`meddlin/taskfile`), whose `.gitlab-ci.yml` mirrors the
+GitHub workflows: Linux Docker runner for build, tests, Opengrep and the `.deb`; the Mac shell runner
+only for macOS builds (desktop package, `.pkg`). Releases stay on GitHub. When you change a workflow
+in `.github/workflows`, make the same change in `.gitlab-ci.yml`; its header lists what isn't ported.
+
 ## Build, Test, and Development Commands
 
 - `npm install` installs dependencies from `package-lock.json`; use Node.js 22.5 or newer.
