@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactElement } from "react";
+import { useMemo, useState, type ReactElement } from "react";
 import { Text, useApp, useInput, useWindowSize } from "ink";
 import { Frame } from "./Frame.js";
 import { TodosPage } from "./TodosPage.js";
@@ -11,8 +11,8 @@ import { BackgroundLayer, type GraphicsSupport } from "./BackgroundLayer.js";
 import { loadBackgroundImage, type BackgroundImage } from "./backgroundImage.js";
 import { fitFrameToWindow } from "./frameSize.js";
 import type { Page } from "./Sidebar.js";
-import { loadSettings, saveSettings, type Settings } from "../settings.js";
-import { computeProgress, createList, deleteList, loadLists, loadTasks, renameList, type List } from "../store.js";
+import { loadSettings, type Settings } from "../settings.js";
+import { computeProgress, createList, deleteList, loadBoardTasks, loadLists, loadTasks, renameList, type List } from "../store.js";
 import {
   deleteSnapshot,
   listSnapshots,
@@ -30,10 +30,11 @@ const SNAPSHOT_MODAL_HINT = "↑/k ↓/j select · enter/space view · d delete 
 const SNAPSHOT_CONFIRM_DELETE_HINT = "y confirm delete · n/esc cancel";
 const VIEW_SNAPSHOT_HINT = "esc/h back to live view";
 
+// The board comes first: it's the page the app opens on and the main way to work with tasks.
 function buildPages(lists: List[]): Page[] {
   return [
-    ...lists.map((list) => ({ type: "list" as const, listId: list.id })),
     { type: "board" as const },
+    ...lists.map((list) => ({ type: "list" as const, listId: list.id })),
     { type: "settings" as const },
   ];
 }
@@ -45,7 +46,14 @@ function pagesEqual(a: Page, b: Page): boolean {
   return a.type === b.type;
 }
 
-export function App({ graphics = "none" }: { graphics?: GraphicsSupport } = {}): ReactElement {
+export function App({
+  graphics = "none",
+  initialPage = { type: "board" },
+}: {
+  graphics?: GraphicsSupport;
+  // The page to open on; tests start on a list page to exercise it directly.
+  initialPage?: Page;
+} = {}): ReactElement {
   const { exit } = useApp();
   const [lists, setLists] = useState<List[]>(() => loadLists());
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
@@ -61,19 +69,14 @@ export function App({ graphics = "none" }: { graphics?: GraphicsSupport } = {}):
       return { notice: error instanceof Error ? error.message : String(error) };
     }
   }, [settings.backgroundImage, graphics]);
-  const [page, setPage] = useState<Page>(() => {
-    const savedId = settings.lastActiveListId;
-    const match = savedId !== null && lists.some((list) => list.id === savedId);
-    return { type: "list", listId: match ? savedId! : lists[0]!.id };
-  });
+  const [page, setPage] = useState<Page>(initialPage);
   const [mode, setMode] = useState<Mode>("normal");
   const [focus, setFocus] = useState<Focus>("content");
   const [navLocked, setNavLocked] = useState(false);
   const [message, setMessage] = useState<string | undefined>(background.notice);
   const [hint, setHint] = useState<string>("");
   const [progress, setProgress] = useState<{ done: number; total: number }>(() => {
-    const activeListId = page.type === "list" ? page.listId : lists[0]!.id;
-    const { done, total } = computeProgress(loadTasks(activeListId));
+    const { done, total } = computeProgress(page.type === "list" ? loadTasks(page.listId) : loadBoardTasks());
     return { done, total };
   });
   const [snapshotSummaries, setSnapshotSummaries] = useState<SnapshotSummary[]>([]);
@@ -82,12 +85,6 @@ export function App({ graphics = "none" }: { graphics?: GraphicsSupport } = {}):
   const [pendingDeleteSnapshotId, setPendingDeleteSnapshotId] = useState<number | undefined>(undefined);
   const [viewingSnapshot, setViewingSnapshot] = useState<SnapshotDetail | undefined>(undefined);
   const [pendingDeleteListId, setPendingDeleteListId] = useState<number | undefined>(undefined);
-
-  useEffect(() => {
-    if (page.type === "list") {
-      setSettings(saveSettings({ lastActiveListId: page.listId }));
-    }
-  }, [page]);
 
   function refreshLists(): void {
     setLists(loadLists());
@@ -328,8 +325,11 @@ export function App({ graphics = "none" }: { graphics?: GraphicsSupport } = {}):
       <BoardPage
         visible={!viewingSnapshot && mode === "normal" && page.type === "board"}
         active={!viewingSnapshot && mode === "normal" && page.type === "board" && focus === "content"}
+        lists={lists}
         setMessage={setMessage}
         onHintChange={setHint}
+        onNavLockChange={setNavLocked}
+        onProgressChange={setProgress}
       />
       <SettingsPage
         visible={!viewingSnapshot && mode === "normal" && page.type === "settings"}

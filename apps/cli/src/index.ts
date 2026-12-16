@@ -17,6 +17,8 @@ import { removeItem } from "./commands/remove.js";
 import { listItems } from "./commands/list.js";
 import { setItemStatus } from "./commands/status.js";
 import { showBoard } from "./commands/board.js";
+import { showItem } from "./commands/show.js";
+import { editItem } from "./commands/edit.js";
 import { runTui } from "./tui/index.js";
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
@@ -26,13 +28,30 @@ const { version } = JSON.parse(readFileSync(join(packageDir, "../package.json"),
 
 const program = new Command();
 
-program.name("taskfile").description("A simple todo list CLI").version(version);
+program.name("taskfile").description("A personal work tracker with a Kanban board").version(version);
 
 program
-  .command("add <text...>")
-  .description("Add a new task")
-  .action((text: string[]) => {
-    addItem(text.join(" "));
+  .command("add <title...>")
+  .description("Add a new task to the board's backlog")
+  .option("-d, --description <text>", "longer details about the task")
+  .action((title: string[], options: { description?: string }) => {
+    addItem(title.join(" "), options.description);
+  });
+
+program
+  .command("show <id>")
+  .description("Show a task's details: status, description and sub-items")
+  .action((id: string) => {
+    showItem(Number(id));
+  });
+
+program
+  .command("edit <id>")
+  .description("Change a task's title or description")
+  .option("-t, --title <text>", "new title")
+  .option("-d, --description <text>", "new description (an empty string clears it)")
+  .action((id: string, options: { title?: string; description?: string }) => {
+    editItem(Number(id), options);
   });
 
 program
@@ -51,7 +70,7 @@ program
 
 program
   .command("status <id> <status>")
-  .description("Set a task's board status: backlog, todo, in-progress, done (or none to remove it from the board)")
+  .description("Move a task to a board column: backlog, todo, in-progress or done")
   .action((id: string, status: string) => {
     setItemStatus(Number(id), status);
   });

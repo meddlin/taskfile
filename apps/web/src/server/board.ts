@@ -1,5 +1,6 @@
 import type { Task } from "./store";
 
+// Every task sits in exactly one of these columns; the board is the primary view of the work.
 export const TASK_STATUSES = ["backlog", "todo", "in-progress", "done"] as const;
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -11,29 +12,44 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
   done: "Done",
 };
 
-// Parses user input such as "to-do", "In Progress" or "none". Returns undefined for anything
-// unrecognised and null for "none"/"off" (take the task off the board).
-export function parseStatus(input: string): TaskStatus | null | undefined {
+export function isTaskStatus(value: unknown): value is TaskStatus {
+  return TASK_STATUSES.some((status) => status === value);
+}
+
+// Parses user input such as "to-do" or "In Progress". Returns undefined for anything unrecognised.
+export function parseStatus(input: string): TaskStatus | undefined {
   const normalized = input.trim().toLowerCase().replace(/[\s_]+/g, "-");
-  if (normalized === "none" || normalized === "off") return null;
   if (normalized === "to-do") return "todo";
   if (normalized === "inprogress") return "in-progress";
   return TASK_STATUSES.find((status) => status === normalized);
 }
 
+// The column a task belongs in when it has no (valid) stored status, e.g. tasks created before
+// every task lived on the board.
+export function defaultStatus(done: boolean): TaskStatus {
+  return done ? "done" : "backlog";
+}
+
+// Board cards are top-level tasks; sub-items show up as a checklist on their parent's card.
 export function groupByStatus(tasks: Task[]): Record<TaskStatus, Task[]> {
   const columns: Record<TaskStatus, Task[]> = { backlog: [], todo: [], "in-progress": [], done: [] };
   for (const task of tasks) {
-    if (task.status !== null) columns[task.status].push(task);
+    if (task.parentId === null) columns[task.status].push(task);
   }
   return columns;
 }
 
-// Next status in board order; stepping past either end takes the task off the board when
-// `wrap` is set (used by the list view's cycle key), otherwise it stays at the end.
-export function stepStatus(current: TaskStatus | null, delta: 1 | -1, wrap: boolean): TaskStatus | null {
-  if (current === null) return delta === 1 ? TASK_STATUSES[0] : null;
+// Done/total count of a task's sub-items, for the "1/3" badge on its card.
+export function subTaskProgress(tasks: Task[], parentId: number): { done: number; total: number } {
+  const subTasks = tasks.filter((task) => task.parentId === parentId);
+  return { done: subTasks.filter((task) => task.done).length, total: subTasks.length };
+}
+
+// Next status in board order. With `wrap` (the list view's cycle key) stepping past Done goes
+// back to Backlog; without it the task stays in the end column.
+export function stepStatus(current: TaskStatus, delta: 1 | -1, wrap: boolean): TaskStatus {
+  const count = TASK_STATUSES.length;
   const next = TASK_STATUSES.indexOf(current) + delta;
-  if (next < 0 || next >= TASK_STATUSES.length) return wrap ? null : current;
-  return TASK_STATUSES[next]!;
+  if (wrap) return TASK_STATUSES[(next + count) % count]!;
+  return TASK_STATUSES[Math.min(Math.max(next, 0), count - 1)]!;
 }

@@ -1,199 +1,174 @@
 import { startTransition, useEffect, useOptimistic, useRef, useState, type FormEvent } from "react";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { PageNav } from "~/components/PageNav";
+import { TaskDrawer } from "~/components/task-drawer";
 import { cn } from "~/lib/utils";
-import { STATUS_LABELS, stepStatus } from "~/server/board";
-import {
-  addSubTask,
-  addTask,
-  createList,
-  getBoard,
-  removeTask,
-  sendToBoard,
-  setTaskStatus,
-  toggleTask,
-  type ActionResult,
-} from "~/server/functions";
+import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus, subTaskProgress, type TaskStatus } from "~/server/board";
+import { addTask, getStatusBoard, setTaskStatus, type ActionResult } from "~/server/functions";
 import type { Task } from "~/server/store";
 
+// ?list= filters the board to one list; ?task= opens that card's detail drawer (so it can be linked).
+interface BoardSearch {
+  list?: number;
+  task?: number;
+}
+
+function positiveInt(value: unknown): number | undefined {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
 export const Route = createFileRoute("/")({
-  validateSearch: (search: Record<string, unknown>): { list?: number } => {
-    const list = Number(search.list);
-    return Number.isInteger(list) && list > 0 ? { list } : {};
+  validateSearch: (search: Record<string, unknown>): BoardSearch => {
+    const result: BoardSearch = {};
+    const list = positiveInt(search.list);
+    const task = positiveInt(search.task);
+    if (list !== undefined) result.list = list;
+    if (task !== undefined) result.task = task;
+    return result;
   },
-  loaderDeps: ({ search }) => ({ list: search.list }),
-  loader: ({ deps }) => getBoard({ data: { listId: deps.list } }),
-  component: TasksPage,
+  loader: () => getStatusBoard(),
+  component: BoardPage,
 });
 
-type Change = { type: "toggle"; id: number } | { type: "remove"; id: number } | { type: "board"; id: number };
+interface Change {
+  id: number;
+  status: TaskStatus;
+}
 
-// Applies a pending change straight away so the UI never waits on the server round trip.
-function applyChange(tasks: Task[], change: Change): Task[] {
-  if (change.type === "remove") return tasks.filter((t) => t.id !== change.id);
-  if (change.type === "board") {
-    return tasks.map((t) => (t.id === change.id && t.status === null ? { ...t, status: t.done ? "done" : "backlog" } : t));
-  }
-  return tasks.map((t) => {
-    if (t.id !== change.id) return t;
-    const done = !t.done;
-    // A task on the board keeps its column in step with the checkbox.
-    return { ...t, done, status: t.status === null ? null : done ? "done" : t.status === "done" ? "todo" : t.status };
-  });
+// Applies a column move straight away; the done checkbox follows the done column like on the server.
+function applyChange(tasks: Task[], { id, status }: Change): Task[] {
+  return tasks.map((t) => (t.id === id ? { ...t, status, done: status === "done" } : t));
 }
 
 function isTyping(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && (target.tagName === "INPUT" || target.isContentEditable);
+  return (
+    target instanceof HTMLElement &&
+    (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)
+  );
 }
 
-function TasksPage() {
-  const { lists, activeListId, tasks: serverTasks } = Route.useLoaderData();
+function BoardPage() {
+  const { lists, tasks: serverTasks } = Route.useLoaderData();
+  const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const router = useRouter();
   const [tasks, change] = useOptimistic(serverTasks, applyChange);
-  const [text, setText] = useState("");
-  const [listName, setListName] = useState("");
-  const [addingList, setAddingList] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState(0);
-  const [confirmId, setConfirmId] = useState<number | null>(null);
-  const taskInput = useRef<HTMLInputElement>(null);
+  const [col, setCol] = useState(0);
+  const [row, setRow] = useState(0);
+  const [text, setText] = useState("");
+  const addInput = useRef<HTMLInputElement>(null);
+  // Drag and drop: the card being dragged and the column it is currently over.
+  const [dragId, setDragId] = useState<number | null>(null);
+  const [overStatus, setOverStatus] = useState<TaskStatus | null>(null);
 
-  const cursor = Math.min(selected, Math.max(tasks.length - 1, 0));
-  const activeList = lists.find((l) => l.id === activeListId);
-  // The top-level task whose sub-task form is open, if any.
-  const [subTaskParentId, setSubTaskParentId] = useState<number | null>(null);
-  const [subTaskText, setSubTaskText] = useState("");
+  // A filter naming a list that no longer exists shows everything.
+  const listFilter = lists.some((l) => l.id === search.list) ? search.list : undefined;
+  const shown = listFilter === undefined ? tasks : tasks.filter((t) => t.listId === listFilter);
+  const columns = groupByStatus(shown);
+  const listName = (id: number) => lists.find((l) => l.id === id)?.name ?? "?";
+  const column = columns[TASK_STATUSES[col]!];
+  const cursor = Math.min(row, Math.max(column.length - 1, 0));
+  const current = column[cursor];
+  const openTask = search.task === undefined ? undefined : tasks.find((t) => t.id === search.task && t.parentId === null);
+  const addListId = listFilter ?? lists[0]!.id;
+  const addStatus = TASK_STATUSES[col]!;
+  const cardCount = shown.filter((t) => t.parentId === null).length;
 
-  // Runs a mutation, shows its error if any, and refreshes the loader data afterwards.
-  async function run(action: Promise<ActionResult>): Promise<ActionResult> {
-    const result = await action;
+  function setSearch(update: (prev: BoardSearch) => BoardSearch) {
+    void navigate({ search: update });
+  }
+
+  function open(task: Task) {
+    setSearch((prev) => ({ ...prev, task: task.id }));
+  }
+
+  function closeDrawer() {
+    setSearch(({ task: _task, ...rest }) => rest);
+  }
+
+  function filterTo(listId: number | undefined) {
+    setRow(0);
+    setSearch(({ list: _list, ...rest }) => (listId === undefined ? rest : { ...rest, list: listId }));
+  }
+
+  function move(task: Task, status: TaskStatus) {
+    if (status === task.status) return;
+    // Follow the card to its new column, landing where it sorts (columns are in creation order).
+    setCol(TASK_STATUSES.indexOf(status));
+    setRow(columns[status].filter((t) => t.id < task.id).length);
+    startTransition(async () => {
+      change({ id: task.id, status });
+      const result: ActionResult = await setTaskStatus({ data: { id: task.id, status } });
+      setError(result.error ?? null);
+      await router.invalidate();
+    });
+  }
+
+  async function onAdd(e: FormEvent) {
+    e.preventDefault();
+    // Clear the field straight away so the next title can be typed while this one saves; put the
+    // text back if it was refused.
+    const title = text;
+    setText("");
+    const result = await addTask({ data: { listId: addListId, text: title, status: addStatus } });
     setError(result.error ?? null);
-    await router.invalidate();
-    return result;
-  }
-
-  function toggle(id: number) {
-    startTransition(async () => {
-      change({ type: "toggle", id });
-      await run(toggleTask({ data: { id } }));
-    });
-  }
-
-  function sendTaskToBoard(task: Task) {
-    startTransition(async () => {
-      change({ type: "board", id: task.id });
-      await run(sendToBoard({ data: { id: task.id } }));
-    });
-  }
-
-  // Steps a task through the board columns; past the last one it comes off the board again.
-  function cycleStatus(task: Task) {
-    startTransition(async () => {
-      await run(setTaskStatus({ data: { id: task.id, status: stepStatus(task.status, 1, true) } }));
-    });
-  }
-
-  function remove(id: number) {
-    setConfirmId(null);
-    startTransition(async () => {
-      change({ type: "remove", id });
-      await run(removeTask({ data: { id } }));
-    });
-  }
-
-  async function onAddTask(e: FormEvent) {
-    e.preventDefault();
-    const result = await run(addTask({ data: { listId: activeListId, text } }));
-    if (!result.error) setText("");
-  }
-
-  async function onAddSubTask(e: FormEvent, parentId: number) {
-    e.preventDefault();
-    const result = await run(addSubTask({ data: { parentId, text: subTaskText } }));
-    if (!result.error) closeSubTaskForm();
-  }
-
-  function toggleSubTaskForm(parentId: number) {
-    setSubTaskText("");
-    setSubTaskParentId(subTaskParentId === parentId ? null : parentId);
-  }
-
-  function closeSubTaskForm() {
-    setSubTaskText("");
-    setSubTaskParentId(null);
-  }
-
-  async function onAddList(e: FormEvent) {
-    e.preventDefault();
-    const result = await run(createList({ data: { name: listName } }));
-    if (!result.error) {
-      setListName("");
-      setAddingList(false);
-      await navigate({ search: { list: result.id } });
+    if (result.error) {
+      setText((current) => current || title);
+      return;
     }
+    await router.invalidate();
+    setRow(column.length); // the new card is the newest, so it sorts last
   }
 
-  // Keyboard layer, mirroring the CLI's TUI: j/k move, space toggles, d deletes (y/n), a adds.
+  // Keyboard layer, mirroring the TUI's board page. The drawer handles its own keys while open.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || openTask) return;
       if (isTyping(e.target)) {
-        if (e.key === "Escape") {
-          (e.target as HTMLElement).blur();
-          setAddingList(false);
-          closeSubTaskForm();
-        }
-        return;
-      }
-      const current = tasks[cursor];
-      if (confirmId !== null) {
-        if (e.key === "y") remove(confirmId);
-        else if (e.key === "n" || e.key === "Escape") setConfirmId(null);
-        else return;
-        e.preventDefault();
+        if (e.key === "Escape") (e.target as HTMLElement).blur();
         return;
       }
       switch (e.key) {
         case "j":
         case "ArrowDown":
-          setSelected(Math.min(cursor + 1, tasks.length - 1));
+          setRow(Math.min(cursor + 1, column.length - 1));
           break;
         case "k":
         case "ArrowUp":
-          setSelected(Math.max(cursor - 1, 0));
+          setRow(Math.max(cursor - 1, 0));
           break;
-        case " ":
+        case "[":
+        case "h":
+        case "ArrowLeft":
+          setCol(Math.max(col - 1, 0));
+          setRow(0);
+          break;
+        case "]":
+        case "l":
+        case "ArrowRight":
+          setCol(Math.min(col + 1, TASK_STATUSES.length - 1));
+          setRow(0);
+          break;
+        case ",":
+          if (current) move(current, stepStatus(current.status, -1, false));
+          break;
+        case ".":
+          if (current) move(current, stepStatus(current.status, 1, false));
+          break;
         case "Enter":
+        case "o":
           if (!current || (e.target as HTMLElement).tagName === "BUTTON") return;
-          toggle(current.id);
-          break;
-        case "d":
-        case "x":
-          if (current) setConfirmId(current.id);
-          break;
-        case "s":
-          // Like the TUI: a sub-item row adds a sibling under the same parent.
-          if (current) {
-            setSubTaskText("");
-            setSubTaskParentId(current.parentId ?? current.id);
-          }
-          break;
-        case "m":
-          if (current) sendTaskToBoard(current);
-          break;
-        case "t":
-          if (current) cycleStatus(current);
+          open(current);
           break;
         case "a":
         case "/":
-          taskInput.current?.focus();
+          addInput.current?.focus();
           break;
-        case "[":
-        case "]": {
-          const i = lists.findIndex((l) => l.id === activeListId);
-          const next = lists[(i + (e.key === "]" ? 1 : lists.length - 1)) % lists.length];
-          if (next) navigate({ search: { list: next.id } });
+        case "p": {
+          const options = [undefined, ...lists.map((l) => l.id)];
+          filterTo(options[(options.indexOf(listFilter) + 1) % options.length]);
           break;
         }
         default:
@@ -205,71 +180,42 @@ function TasksPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  const done = tasks.filter((t) => t.done).length;
-
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-5 px-4 py-6 sm:px-8 sm:py-10">
+    <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-5 px-4 py-6 sm:px-8 sm:py-10">
       <header className="flex items-baseline justify-between gap-4">
         <h1 className="font-bold">
           <span className="text-accent">$</span> taskfile
           <span aria-hidden className="animate-blink ml-1 inline-block h-[1em] w-[0.6em] translate-y-[0.15em] bg-accent" />
         </h1>
-        <div className="flex items-baseline gap-4">
-          <span className="text-muted-foreground">
-            {done}/{tasks.length} done
-          </span>
-          <PageNav />
-        </div>
+        <PageNav />
       </header>
 
-      <nav aria-label="Lists" className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        {lists.map((list) => (
+      <nav aria-label="Filter by list" className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span className="text-muted-foreground">list:</span>
+        {[undefined, ...lists.map((l) => l.id)].map((id) => (
           <button
-            key={list.id}
+            key={id ?? "all"}
             type="button"
-            aria-current={list.id === activeListId ? "page" : undefined}
-            onClick={() => navigate({ search: { list: list.id } })}
+            aria-pressed={listFilter === id}
+            onClick={() => filterTo(id)}
             className={cn(
               "cursor-pointer border-b border-transparent py-0.5 transition-colors duration-150 hover:text-foreground",
-              list.id === activeListId ? "border-accent text-accent" : "text-muted-foreground",
+              listFilter === id ? "border-accent text-accent" : "text-muted-foreground",
             )}
           >
-            {list.name}
+            {id === undefined ? "all" : listName(id)}
           </button>
         ))}
-        {addingList ? (
-          <form onSubmit={onAddList} className="animate-fade-in flex items-center gap-2">
-            <span className="text-accent">+</span>
-            <input
-              autoFocus
-              aria-label="New list name"
-              placeholder="list name"
-              value={listName}
-              onChange={(e) => setListName(e.target.value)}
-              onBlur={() => listName === "" && setAddingList(false)}
-              className="w-32 bg-transparent outline-none placeholder:text-muted-foreground"
-            />
-          </form>
-        ) : (
-          <button
-            type="button"
-            aria-label="New list"
-            onClick={() => setAddingList(true)}
-            className="cursor-pointer text-muted-foreground transition-colors duration-150 hover:text-accent"
-          >
-            [+]
-          </button>
-        )}
       </nav>
 
-      <form onSubmit={onAddTask} className="flex items-center gap-2 border-y border-border py-2">
+      <form onSubmit={onAdd} className="flex items-center gap-2 border-y border-border py-2">
         <span aria-hidden className="text-accent">
           &gt;
         </span>
         <input
-          ref={taskInput}
+          ref={addInput}
           aria-label="New task"
-          placeholder={`add to ${activeList?.name ?? "list"}…`}
+          placeholder={`add to ${STATUS_LABELS[addStatus].toLowerCase()} in ${listName(addListId)}…`}
           autoComplete="off"
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -284,139 +230,144 @@ function TasksPage() {
         </p>
       )}
 
-      {tasks.length === 0 ? (
-        <p className="text-muted-foreground">-- nothing here yet --</p>
-      ) : (
-        <ul className="flex flex-col">
-          {tasks.map((task, i) => {
-            const isSelected = i === cursor;
-            return (
-              <li key={task.id}>
-                <div
-                  onMouseEnter={() => setSelected(i)}
-                  className={cn(
-                    "animate-row-in flex items-center gap-2 px-1 py-1 transition-colors duration-100",
-                    isSelected && "bg-highlight",
-                    task.parentId !== null && "pl-7",
-                  )}
-                >
-                  <span aria-hidden className={cn("w-3 text-accent", !isSelected && "invisible")}>
-                    &gt;
-                  </span>
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={task.done}
-                    aria-label={`Mark "${task.text}" ${task.done ? "not done" : "done"}`}
-                    onClick={() => toggle(task.id)}
-                    className="cursor-pointer"
-                  >
-                    {/* Keyed on state so each flip replays the small pop. */}
-                    <span key={String(task.done)} className={cn("inline-block", task.done ? "animate-pop text-accent" : "text-muted-foreground")}>
-                      {task.done ? "[x]" : "[ ]"}
-                    </span>
-                  </button>
-                  <span
+      {cardCount === 0 && <p className="text-muted-foreground">-- no tasks yet; type one above to start --</p>}
+
+      <div className="grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
+        {TASK_STATUSES.map((status, c) => (
+          <section
+            key={status}
+            aria-label={STATUS_LABELS[status]}
+            onDragOver={(e) => {
+              if (dragId === null) return;
+              e.preventDefault(); // marks the column as a valid drop target
+              e.dataTransfer.dropEffect = "move";
+              setOverStatus(status);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverStatus(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const dropped = tasks.find((t) => t.id === dragId);
+              setDragId(null);
+              setOverStatus(null);
+              if (dropped) move(dropped, status);
+            }}
+            className={cn(
+              "flex min-h-24 min-w-0 flex-col gap-1 transition-colors duration-150",
+              overStatus === status && dragId !== null && "bg-highlight outline-1 outline-dashed outline-accent",
+            )}
+          >
+            <h2
+              className={cn(
+                "flex justify-between border-b pb-1 transition-colors duration-150",
+                c === col ? "border-accent text-accent" : "border-border text-muted-foreground",
+              )}
+            >
+              <span>{STATUS_LABELS[status]}</span>
+              <span>{columns[status].length}</span>
+            </h2>
+            <ul className="flex flex-col">
+              {columns[status].map((task, r) => {
+                const isSelected = c === col && r === cursor;
+                const checklist = subTaskProgress(tasks, task.id);
+                return (
+                  <li
+                    key={task.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", String(task.id));
+                      setDragId(task.id);
+                      setCol(c);
+                      setRow(r);
+                    }}
+                    onDragEnd={() => {
+                      setDragId(null);
+                      setOverStatus(null);
+                    }}
+                    onMouseEnter={() => {
+                      setCol(c);
+                      setRow(r);
+                    }}
                     className={cn(
-                      "flex-1 break-words transition-colors duration-200",
-                      task.done && "text-muted-foreground line-through",
+                      "animate-row-in flex cursor-grab flex-col gap-0.5 px-1 py-1 transition-[background-color,opacity] duration-100 active:cursor-grabbing",
+                      isSelected && "bg-highlight",
+                      dragId === task.id && "opacity-40",
                     )}
                   >
-                    {task.priority && (
-                      <span aria-label="Priority" className="text-accent">
-                        ★{" "}
+                    <button
+                      type="button"
+                      onClick={() => open(task)}
+                      className={cn(
+                        "cursor-pointer break-words text-left transition-colors duration-150 hover:text-accent",
+                        task.done && "text-muted-foreground line-through",
+                      )}
+                    >
+                      <span aria-hidden className={cn("mr-1 text-accent", !isSelected && "invisible")}>
+                        &gt;
                       </span>
-                    )}
-                    {task.text}
-                  </span>
-                  {task.parentId === null && (
-                    <button
-                      type="button"
-                      aria-label={`Add sub-task to "${task.text}"`}
-                      aria-expanded={subTaskParentId === task.id}
-                      onClick={() => toggleSubTaskForm(task.id)}
-                      className={cn(
-                        "cursor-pointer text-muted-foreground transition-opacity duration-150 hover:text-accent focus-visible:opacity-100",
-                        !isSelected && subTaskParentId !== task.id && "opacity-0",
-                      )}
-                    >
-                      [s]
+                      {task.priority && <span className="text-accent">★ </span>}
+                      {task.text}
                     </button>
-                  )}
-                  {task.status !== null && (
-                    <button
-                      type="button"
-                      aria-label={`Status of "${task.text}": ${STATUS_LABELS[task.status]}. Cycle status`}
-                      onClick={() => cycleStatus(task)}
-                      className="animate-fade-in cursor-pointer text-accent transition-opacity duration-150 hover:opacity-70"
-                    >
-                      [{task.status}]
-                    </button>
-                  )}
-                  {task.status === null && (
-                    <button
-                      type="button"
-                      aria-label={`Send "${task.text}" to the board`}
-                      onClick={() => sendTaskToBoard(task)}
-                      className={cn(
-                        "cursor-pointer text-muted-foreground transition-opacity duration-150 hover:text-accent focus-visible:opacity-100",
-                        !isSelected && "opacity-0",
-                      )}
-                    >
-                      [m]
-                    </button>
-                  )}
-                  {confirmId === task.id ? (
-                    <span className="animate-fade-in flex items-center gap-2 text-destructive">
-                      delete?
-                      <button type="button" onClick={() => remove(task.id)} className="cursor-pointer underline">
-                        y
-                      </button>
-                      <button type="button" onClick={() => setConfirmId(null)} className="cursor-pointer underline">
-                        n
-                      </button>
+                    <span className="flex items-center justify-between gap-2 pl-4 text-muted-foreground">
+                      <span className="flex min-w-0 gap-2">
+                        <span className="truncate">{listName(task.listId)}</span>
+                        {task.description && <span aria-label="Has a description">☰</span>}
+                        {checklist.total > 0 && (
+                          <span aria-label={`${checklist.done} of ${checklist.total} sub-items done`}>
+                            [{checklist.done}/{checklist.total}]
+                          </span>
+                        )}
+                      </span>
+                      <span className="flex gap-2">
+                        <button
+                          type="button"
+                          aria-label={`Move "${task.text}" left`}
+                          disabled={c === 0}
+                          onClick={() => move(task, stepStatus(task.status, -1, false))}
+                          className={cn(
+                            "cursor-pointer transition-opacity duration-150 hover:text-accent disabled:cursor-default disabled:opacity-30",
+                            !isSelected && "invisible",
+                          )}
+                        >
+                          [&lt;]
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Move "${task.text}" right`}
+                          disabled={c === TASK_STATUSES.length - 1}
+                          onClick={() => move(task, stepStatus(task.status, 1, false))}
+                          className={cn(
+                            "cursor-pointer transition-opacity duration-150 hover:text-accent disabled:cursor-default disabled:opacity-30",
+                            !isSelected && "invisible",
+                          )}
+                        >
+                          [&gt;]
+                        </button>
+                      </span>
                     </span>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label={`Delete "${task.text}"`}
-                      onClick={() => setConfirmId(task.id)}
-                      className={cn(
-                        "cursor-pointer text-muted-foreground transition-opacity duration-150 hover:text-destructive focus-visible:opacity-100",
-                        !isSelected && "opacity-0",
-                      )}
-                    >
-                      [d]
-                    </button>
-                  )}
-                </div>
-                {subTaskParentId === task.id && (
-                  <form onSubmit={(e) => onAddSubTask(e, task.id)} className="animate-fade-in flex items-center gap-2 py-1 pl-7">
-                    <span aria-hidden className="text-accent">
-                      +
-                    </span>
-                    <input
-                      autoFocus
-                      aria-label={`New sub-task for "${task.text}"`}
-                      placeholder="add a sub-task…"
-                      autoComplete="off"
-                      value={subTaskText}
-                      onChange={(e) => setSubTaskText(e.target.value)}
-                      onBlur={() => subTaskText === "" && closeSubTaskForm()}
-                      className="min-w-0 flex-1 bg-transparent caret-accent outline-none placeholder:text-muted-foreground"
-                    />
-                    <kbd className="hidden text-muted-foreground sm:inline">{subTaskText.trim() ? "↵ add" : "esc"}</kbd>
-                  </form>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ))}
+      </div>
 
       <footer className="mt-auto pt-6 text-muted-foreground">
-        j/k move · space toggle · s sub-task · d delete · m board · t status · a add · [ ] switch list
+        click a card to open it · drag cards between columns · j/k card · [ ] column · , . move · enter open · a add · p filter list
       </footer>
+
+      {openTask && (
+        <TaskDrawer
+          key={openTask.id}
+          task={openTask}
+          subTasks={tasks.filter((t) => t.parentId === openTask.id)}
+          listName={listName(openTask.listId)}
+          onClose={closeDrawer}
+        />
+      )}
     </main>
   );
 }

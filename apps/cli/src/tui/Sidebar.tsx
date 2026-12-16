@@ -39,6 +39,7 @@ export function Sidebar({
       borderBottom={false}
       borderLeft={false}
     >
+      <NavRow label="Board" active={activePage.type === "board"} contentWidth={contentWidth} />
       {lists.map((list) => (
         <NavRow
           key={list.id}
@@ -48,7 +49,6 @@ export function Sidebar({
         />
       ))}
       <Box flexGrow={1} />
-      <NavRow label="Board" active={activePage.type === "board"} contentWidth={contentWidth} />
       <NavRow label="Settings" active={activePage.type === "settings"} contentWidth={contentWidth} />
     </Box>
   );

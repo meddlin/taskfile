@@ -23,7 +23,6 @@ describe("settings", () => {
     width: 120,
     height: 40,
     progressAnimation: true,
-    lastActiveListId: null,
     dailySnapshotsEnabled: true,
     dailySnapshotRetention: "12-months",
     background: "default",
@@ -40,13 +39,6 @@ describe("settings", () => {
 
     expect(saved).toEqual({ ...DEFAULTS, width: 100, height: 30 });
     expect(loadSettings()).toEqual({ ...DEFAULTS, width: 100, height: 30 });
-  });
-
-  it("saveSettings persists the lastActiveListId", () => {
-    const saved = saveSettings({ lastActiveListId: 3 });
-
-    expect(saved).toMatchObject({ lastActiveListId: 3 });
-    expect(loadSettings()).toMatchObject({ lastActiveListId: 3 });
   });
 
   it("saveSettings persists the progressAnimation toggle", () => {

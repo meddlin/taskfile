@@ -12,18 +12,32 @@ import {
   hasSubItems,
   loadLists,
   loadBoardTasks,
+  getDb,
+  getTask,
+  loadSubTasks,
   loadTasks,
-  moveToBoard,
   removeTask,
   renameList,
   setPriority,
   setStatus,
   toggleTask,
+  updateTask,
   type Task,
 } from "./store.js";
 
 function makeTask(overrides: Partial<Task> = {}): Task {
-  return { id: 1, text: "task", done: false, parentId: null, priority: false, listId: 1, status: null, createdAt: "", ...overrides };
+  return {
+    id: 1,
+    text: "task",
+    description: "",
+    done: false,
+    parentId: null,
+    priority: false,
+    listId: 1,
+    status: "backlog",
+    createdAt: "",
+    ...overrides,
+  };
 }
 
 describe("store", () => {
@@ -482,14 +496,17 @@ describe("board statuses", () => {
     fs.rmSync(tempHome, { recursive: true, force: true });
   });
 
-  it("new tasks are off the board", () => {
+  it("new tasks land in the backlog, or in the column asked for", () => {
     addTask(listId, "Buy milk");
+    addTask(listId, "Already shipped", null, { status: "done" });
 
-    expect(loadTasks(listId)[0]!.status).toBeNull();
-    expect(loadBoardTasks()).toEqual([]);
+    expect(loadTasks(listId).map((t) => [t.text, t.status, t.done])).toEqual([
+      ["Buy milk", "backlog", false],
+      ["Already shipped", "done", true],
+    ]);
   });
 
-  it("setStatus puts a task on the board and persists it", () => {
+  it("setStatus moves a task between columns and persists it", () => {
     const task = addTask(listId, "Buy milk");
 
     const result = setStatus(task.id, "in-progress");
@@ -498,19 +515,8 @@ describe("board statuses", () => {
     expect(loadBoardTasks().map((t) => [t.id, t.status])).toEqual([[task.id, "in-progress"]]);
   });
 
-  it("setStatus(null) takes a task off the board but keeps its done state", () => {
-    const task = addTask(listId, "Buy milk");
-    setStatus(task.id, "done");
-
-    const result = setStatus(task.id, null);
-
-    expect(result).toMatchObject({ status: "ok", task: { status: null, done: true } });
-    expect(loadBoardTasks()).toEqual([]);
-  });
-
   it("returns not-found for an unknown id", () => {
     expect(setStatus(99, "todo")).toEqual({ status: "not-found" });
-    expect(moveToBoard(99)).toEqual({ status: "not-found" });
   });
 
   it("moving into the done column completes the task, and out of it reopens it", () => {
@@ -527,7 +533,7 @@ describe("board statuses", () => {
     const result = setStatus(parent.id, "done");
 
     expect(result).toEqual({ status: "blocked", reason: "Complete all sub-items before completing this item." });
-    expect(loadTasks(listId).find((t) => t.id === parent.id)).toMatchObject({ done: false, status: null });
+    expect(loadTasks(listId).find((t) => t.id === parent.id)).toMatchObject({ done: false, status: "backlog" });
   });
 
   it("reopening a sub-item via the board pulls a done parent back to to-do", () => {
@@ -541,7 +547,16 @@ describe("board statuses", () => {
     expect(loadTasks(listId).find((t) => t.id === parent.id)).toMatchObject({ done: false, status: "todo" });
   });
 
-  it("toggling a task on the board moves it between done and to-do", () => {
+  it("adding a sub-item to a done task reopens it", () => {
+    const parent = addTask(listId, "Parent");
+    setStatus(parent.id, "done");
+
+    addTask(listId, "Follow-up", parent.id);
+
+    expect(loadTasks(listId).find((t) => t.id === parent.id)).toMatchObject({ done: false, status: "todo" });
+  });
+
+  it("toggling a task moves it to done, and unchecking a done task sends it to to-do", () => {
     const task = addTask(listId, "Buy milk");
     setStatus(task.id, "in-progress");
 
@@ -552,54 +567,97 @@ describe("board statuses", () => {
     expect(loadTasks(listId)[0]).toMatchObject({ done: false, status: "todo" });
   });
 
-  it("toggling a task that is off the board leaves its status alone", () => {
-    const task = addTask(listId, "Buy milk");
-
-    toggleTask(task.id);
-
-    expect(loadTasks(listId)[0]).toMatchObject({ done: true, status: null });
-  });
-
-  it("moveToBoard files open tasks under backlog and finished ones under done", () => {
-    const open = addTask(listId, "Open");
-    const finished = addTask(listId, "Finished");
-    toggleTask(finished.id);
-
-    expect(moveToBoard(open.id)).toMatchObject({ task: { status: "backlog" } });
-    expect(moveToBoard(finished.id)).toMatchObject({ task: { status: "done" } });
-  });
-
-  it("moveToBoard leaves a task that is already on the board where it is", () => {
-    const task = addTask(listId, "Buy milk");
-    setStatus(task.id, "in-progress");
-
-    expect(moveToBoard(task.id)).toMatchObject({ task: { status: "in-progress" } });
-  });
-
-  it("the board gathers tasks from every list", () => {
+  it("the board gathers tasks from every list, sub-items included for their cards", () => {
     const other = createList("Other");
     const a = addTask(listId, "A");
     const b = addTask(other.id, "B");
-    setStatus(a.id, "todo");
-    setStatus(b.id, "backlog");
+    const child = addTask(listId, "A's sub-item", a.id);
 
-    expect(loadBoardTasks().map((t) => t.id)).toEqual([a.id, b.id]);
+    expect(loadBoardTasks().map((t) => t.id)).toEqual([a.id, b.id, child.id]);
   });
 
-  it("adds the status column to a database created before boards existed", () => {
+  it("puts every task of a database from before the board into the column matching its checkbox", () => {
     const legacyHome = fs.mkdtempSync(path.join(os.tmpdir(), "taskfile-test-"));
     process.env.HOME = legacyHome;
     try {
       fs.mkdirSync(path.join(legacyHome, ".taskfile"));
       const legacy = new DatabaseSync(path.join(legacyHome, ".taskfile", "tasks.db"));
       legacy.exec("CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, createdAt TEXT NOT NULL)");
-      legacy.prepare("INSERT INTO tasks (text, done, createdAt) VALUES ('Old', 0, '')").run();
+      legacy.prepare("INSERT INTO tasks (text, done, createdAt) VALUES ('Open', 0, ''), ('Finished', 1, '')").run();
       legacy.close();
 
-      expect(loadTasks(getDefaultListId())).toMatchObject([{ text: "Old", status: null }]);
+      expect(loadTasks(getDefaultListId())).toMatchObject([
+        { text: "Open", status: "backlog", description: "" },
+        { text: "Finished", status: "done", description: "" },
+      ]);
     } finally {
       process.env.HOME = tempHome;
       fs.rmSync(legacyHome, { recursive: true, force: true });
     }
+  });
+
+  it("files tasks an older build left off the board when the database is next opened", () => {
+    const task = addTask(listId, "Added by an old CLI");
+    getDb().prepare("UPDATE tasks SET status = NULL WHERE id = ?").run(task.id);
+    // Point HOME away and back so the store reopens the file and runs its schema checks again.
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "taskfile-test-"));
+    process.env.HOME = elsewhere;
+    getDb();
+    process.env.HOME = tempHome;
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+
+    expect(getTask(task.id)).toMatchObject({ status: "backlog" });
+  });
+});
+
+describe("descriptions", () => {
+  let tempHome: string;
+  let originalHome: string | undefined;
+  let listId: number;
+
+  beforeEach(() => {
+    originalHome = process.env.HOME;
+    tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "taskfile-test-"));
+    process.env.HOME = tempHome;
+    listId = getDefaultListId();
+  });
+
+  afterEach(() => {
+    process.env.HOME = originalHome;
+    fs.rmSync(tempHome, { recursive: true, force: true });
+  });
+
+  it("stores a trimmed description with a new task and defaults to empty", () => {
+    const withDetails = addTask(listId, "Fix login", null, { description: "  Users get logged out.\nRepro: idle 5m  " });
+    const plain = addTask(listId, "Buy milk");
+
+    expect(getTask(withDetails.id)?.description).toBe("Users get logged out.\nRepro: idle 5m");
+    expect(getTask(plain.id)?.description).toBe("");
+  });
+
+  it("updateTask changes the description only when one is given", () => {
+    const task = addTask(listId, "Fix login", null, { description: "Old notes" });
+
+    updateTask(task.id, "Fix login bug");
+    expect(getTask(task.id)).toMatchObject({ text: "Fix login bug", description: "Old notes" });
+
+    updateTask(task.id, "Fix login bug", "");
+    expect(getTask(task.id)?.description).toBe("");
+  });
+
+  it("updateTask refuses an empty title and leaves the task unchanged", () => {
+    const task = addTask(listId, "Fix login", null, { description: "Notes" });
+
+    expect(updateTask(task.id, "   ", "New notes")).toEqual({ status: "blocked", reason: "Task title cannot be empty." });
+    expect(getTask(task.id)).toMatchObject({ text: "Fix login", description: "Notes" });
+  });
+
+  it("loadSubTasks returns a task's sub-items in creation order", () => {
+    const parent = addTask(listId, "Parent");
+    const first = addTask(listId, "First", parent.id);
+    addTask(listId, "Unrelated");
+    const second = addTask(listId, "Second", parent.id);
+
+    expect(loadSubTasks(parent.id).map((t) => t.id)).toEqual([first.id, second.id]);
   });
 });

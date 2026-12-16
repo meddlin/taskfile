@@ -1,6 +1,8 @@
 # Taskfile
 
-A simple todo list CLI, runnable via `npx`.
+A personal work tracker: a small Kanban board (Backlog, To-do, In progress, Done) for your own work,
+in the terminal, the browser or a desktop app. Every task has a title and a description, and can
+have a checklist of sub-items. Runnable via `npx`.
 
 ## Install
 
@@ -16,9 +18,15 @@ Then run `taskfile`. Details, uninstall steps, and how to build installers yours
 
 ## Usage
 
+Run `taskfile` with no arguments to open the interactive board. Or use the commands:
+
 ```bash
-npx @rushinglabs/taskfile add "Buy milk"
-npx @rushinglabs/taskfile list
+npx @rushinglabs/taskfile add "Fix login timeout" -d "Users get logged out after 5 minutes idle."
+npx @rushinglabs/taskfile board              # every column and its cards
+npx @rushinglabs/taskfile status 1 in-progress
+npx @rushinglabs/taskfile show 1             # title, column, description, sub-items
+npx @rushinglabs/taskfile edit 1 --description "Repro: idle for 5 minutes, then refresh."
+npx @rushinglabs/taskfile list               # the first list as a checklist
 npx @rushinglabs/taskfile remove 1
 ```
 
@@ -133,7 +141,7 @@ When you're done, remove the link with:
 npm unlink -g @rushinglabs/taskfile
 ```
 
-Tasks are stored at `~/.taskfile/tasks.json` regardless of which option you use.
+Tasks are stored at `~/.taskfile/tasks.db` regardless of which option you use.
 
 ### Running tests
 
