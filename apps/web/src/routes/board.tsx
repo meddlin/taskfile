@@ -1,6 +1,7 @@
 import { startTransition, useEffect, useOptimistic, useState } from "react";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { PageNav } from "~/components/PageNav";
+import { playCardDrop } from "~/lib/sound";
 import { cn } from "~/lib/utils";
 import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus, type TaskStatus } from "~/server/board";
 import { getStatusBoard, sendToBoard, setTaskStatus, type ActionResult } from "~/server/functions";
@@ -51,6 +52,7 @@ function BoardPage() {
       const target = TASK_STATUSES.indexOf(status);
       setCol(target);
       setRow(columns[status].filter((t) => t.id < task.id).length);
+      playCardDrop();
     }
     startTransition(async () => {
       change({ id: task.id, status });
