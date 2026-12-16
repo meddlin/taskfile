@@ -6,7 +6,6 @@ import {
   computeProgress,
   hasSubItems,
   loadTasks,
-  moveToBoard,
   removeTask,
   renameList,
   setPriority,
@@ -17,13 +16,12 @@ import {
 } from "../store.js";
 import { TaskList } from "./TaskList.js";
 import { AddTaskInput } from "./AddTaskInput.js";
-import { EditTaskModal, type EditFocus } from "./EditTaskModal.js";
+import { EDIT_HINT, EditTaskModal, cycleEditFocus, type EditFocus } from "./EditTaskModal.js";
 
 type Mode = "list" | "add" | "confirm-delete" | "edit" | "rename-list";
 
 const LIST_HINT =
-  "↑/k ↓/j move · space/enter toggle · a add · s add sub-item · e edit · m to board · t status · d delete · r rename list · D delete list · ←/→ nav focus · Tab switch · Ctrl+N new list · q quit";
-const EDIT_HINT = "tab cycle · space toggle priority · enter save · esc cancel";
+  "↑/k ↓/j move · space/enter toggle · a add · s add sub-item · e edit · t status · d delete · r rename list · D delete list · ←/→ nav focus · Tab switch · Ctrl+N new list · q quit";
 const RENAME_LIST_HINT = "enter save · esc cancel";
 
 function resolveGroupParentId(tasks: Task[], index: number): number | undefined {
@@ -61,6 +59,7 @@ export function TodosPage({
   const [addParentId, setAddParentId] = useState<number | null>(null);
   const [editingTaskId, setEditingTaskId] = useState<number | undefined>(undefined);
   const [editValue, setEditValue] = useState("");
+  const [editDescription, setEditDescription] = useState("");
   const [editPriority, setEditPriority] = useState(false);
   const [editFocus, setEditFocus] = useState<EditFocus>("input");
 
@@ -91,7 +90,7 @@ export function TodosPage({
       setMode("list");
       return;
     }
-    const result = updateTask(editingTaskId, editValue);
+    const result = updateTask(editingTaskId, editValue, editDescription);
     if (result.status === "blocked") {
       setMessage(result.reason);
       return;
@@ -131,15 +130,17 @@ export function TodosPage({
           return;
         }
 
-        if (key.tab) {
-          const order: EditFocus[] = ["input", "priority", "save", "cancel"];
-          const delta = key.shift ? -1 : 1;
-          const nextIndex = (order.indexOf(editFocus) + delta + order.length) % order.length;
-          setEditFocus(order[nextIndex]!);
+        if (key.ctrl && input === "s") {
+          commitEdit();
           return;
         }
 
-        if (editFocus === "input") {
+        if (key.tab) {
+          setEditFocus(cycleEditFocus(editFocus, key.shift));
+          return;
+        }
+
+        if (editFocus === "input" || editFocus === "description") {
           return;
         }
 
@@ -217,16 +218,14 @@ export function TodosPage({
         return;
       }
 
-      if (input === "m" || input === "t") {
+      if (input === "t") {
         const task = tasks[selectedIndex];
         if (task) {
-          const result = input === "m" ? moveToBoard(task.id) : setStatus(task.id, stepStatus(task.status, 1, true));
+          const result = setStatus(task.id, stepStatus(task.status, 1, true));
           if (result.status === "blocked") {
             setMessage(result.reason);
           } else if (result.status === "ok") {
-            setMessage(
-              result.task.status === null ? "Removed from the board." : `Board: ${STATUS_LABELS[result.task.status]}`,
-            );
+            setMessage(`Board: ${STATUS_LABELS[result.task.status]}`);
             refresh();
           }
         }
@@ -238,6 +237,7 @@ export function TodosPage({
         if (task) {
           setEditingTaskId(task.id);
           setEditValue(task.text);
+          setEditDescription(task.description);
           setEditPriority(task.priority);
           setEditFocus("input");
           setMode("edit");
@@ -320,6 +320,8 @@ export function TodosPage({
         <EditTaskModal
           value={editValue}
           onChange={setEditValue}
+          description={editDescription}
+          onDescriptionChange={setEditDescription}
           onSubmit={commitEdit}
           focus={editFocus}
           priority={editPriority}

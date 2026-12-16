@@ -1,66 +1,267 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { Box, Text, useApp, useInput } from "ink";
-import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus } from "../board.js";
-import { loadBoardTasks, setStatus, type Task } from "../store.js";
+import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus, subTaskProgress, type TaskStatus } from "../board.js";
+import {
+  addTask,
+  computeProgress,
+  hasSubItems,
+  loadBoardTasks,
+  removeTask,
+  setPriority,
+  setStatus,
+  toggleTask,
+  updateTask,
+  type List,
+  type Task,
+} from "../store.js";
+import { AddTaskInput } from "./AddTaskInput.js";
+import { EDIT_HINT, EditTaskModal, cycleEditFocus, type EditFocus } from "./EditTaskModal.js";
 import { theme } from "./theme.js";
 
+// "board" shows the columns; "detail" shows one card's title, description and sub-items.
+type Mode = "board" | "detail" | "add" | "add-subtask" | "edit" | "confirm-delete";
+
 const BOARD_HINT =
-  "↑/k ↓/j card · [ ] column · , . move card · r remove from board · ←/→ nav focus · Tab switch · q quit";
+  "↑/k ↓/j card · [ ] column · enter open · a add · e edit · , . move card · p filter list · d delete · ←/→ nav focus · Tab switch · q quit";
+const DETAIL_HINT =
+  "e edit · , . move card · ↑/k ↓/j sub-item · space toggle sub-item · s add sub-item · x delete sub-item · d delete task · esc back";
+const INPUT_HINT = "enter save · esc cancel";
+const CONFIRM_HINT = "y/enter confirm delete · n/esc cancel";
+
+export function cardLabel(task: Task, tasks: Task[]): string {
+  const { done, total } = subTaskProgress(tasks, task.id);
+  const priority = task.priority ? "★ " : "";
+  const description = task.description.length > 0 ? " ☰" : "";
+  const checklist = total > 0 ? ` [${done}/${total}]` : "";
+  return `#${task.id} ${priority}${task.text}${description}${checklist}`;
+}
 
 export function BoardPage({
   visible,
   active,
+  lists,
   setMessage,
   onHintChange,
+  onNavLockChange,
+  onProgressChange,
 }: {
   visible: boolean;
   active: boolean;
+  lists: List[];
   setMessage: (message: string | undefined) => void;
   onHintChange: (hint: string) => void;
+  onNavLockChange: (locked: boolean) => void;
+  onProgressChange: (progress: { done: number; total: number }) => void;
 }): ReactElement {
   const { exit } = useApp();
   const [tasks, setTasks] = useState<Task[]>(() => loadBoardTasks());
   const [column, setColumn] = useState(0);
   const [row, setRow] = useState(0);
+  // Only show cards from one list; null shows every list.
+  const [listFilter, setListFilter] = useState<number | null>(null);
+  const [mode, setMode] = useState<Mode>("board");
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [subRow, setSubRow] = useState(0);
+  const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
+  // Where edit and delete return to: the board or the open card.
+  const [returnMode, setReturnMode] = useState<"board" | "detail">("board");
+  const [editValue, setEditValue] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editPriority, setEditPriority] = useState(false);
+  const [editFocus, setEditFocus] = useState<EditFocus>("input");
+
+  // A filtered list that was deleted falls back to showing everything.
+  const activeFilter = listFilter !== null && lists.some((list) => list.id === listFilter) ? listFilter : null;
+  const shown = activeFilter === null ? tasks : tasks.filter((task) => task.listId === activeFilter);
+  const columns = groupByStatus(shown);
+  const columnCards = columns[TASK_STATUSES[column]!];
+  const selectedRow = Math.min(row, Math.max(columnCards.length - 1, 0));
+  const selected = columnCards[selectedRow];
+  const open = openId === null ? undefined : tasks.find((task) => task.id === openId);
+  const subTasks = open ? tasks.filter((task) => task.parentId === open.id) : [];
+  const selectedSubRow = Math.min(subRow, Math.max(subTasks.length - 1, 0));
+  const listName = (id: number): string => lists.find((list) => list.id === id)?.name ?? "?";
 
   useEffect(() => {
     if (visible) setTasks(loadBoardTasks());
   }, [visible]);
 
   useEffect(() => {
-    if (active) onHintChange(BOARD_HINT);
-  }, [active, onHintChange]);
+    onNavLockChange(mode === "add" || mode === "add-subtask" || mode === "edit");
+    if (!active) return;
+    const hints: Record<Mode, string> = {
+      board: BOARD_HINT,
+      detail: DETAIL_HINT,
+      add: INPUT_HINT,
+      "add-subtask": INPUT_HINT,
+      edit: EDIT_HINT,
+      "confirm-delete": CONFIRM_HINT,
+    };
+    onHintChange(hints[mode]);
+  }, [mode, active, onHintChange, onNavLockChange]);
 
-  const columns = groupByStatus(tasks);
-  const selectedRow = Math.min(row, Math.max(columns[TASK_STATUSES[column]!].length - 1, 0));
-  const selected = columns[TASK_STATUSES[column]!][selectedRow];
+  useEffect(() => {
+    if (!visible) return;
+    const { done, total } = computeProgress(shown);
+    onProgressChange({ done, total });
+  }, [tasks, activeFilter, visible, onProgressChange]);
+
+  function reload(): Task[] {
+    const next = loadBoardTasks();
+    setTasks(next);
+    return next;
+  }
+
+  // Keeps the cursor on a card after it changes column (or is created).
+  function follow(nextTasks: Task[], taskId: number, status: TaskStatus): void {
+    const visibleTasks = activeFilter === null ? nextTasks : nextTasks.filter((task) => task.listId === activeFilter);
+    setColumn(TASK_STATUSES.indexOf(status));
+    setRow(Math.max(groupByStatus(visibleTasks)[status].findIndex((candidate) => candidate.id === taskId), 0));
+  }
+
+  function changeStatus(task: Task, status: TaskStatus): void {
+    if (status === task.status) return;
+    const result = setStatus(task.id, status);
+    if (result.status === "blocked") {
+      setMessage(result.reason);
+      return;
+    }
+    follow(reload(), task.id, status);
+  }
 
   function selectColumn(next: number): void {
     setColumn(Math.min(Math.max(next, 0), TASK_STATUSES.length - 1));
     setRow(0);
   }
 
-  // Applies a status change to the selected card, then keeps the cursor on it (or its neighbour
-  // when it leaves the board).
-  function changeStatus(task: Task, status: ReturnType<typeof stepStatus>): void {
-    const result = setStatus(task.id, status);
+  function cycleFilter(): void {
+    const options = [null, ...lists.map((list) => list.id)];
+    const next = options[(options.indexOf(activeFilter) + 1) % options.length]!;
+    setListFilter(next);
+    setRow(0);
+    setMessage(`Showing ${next === null ? "all lists" : `list: ${listName(next)}`}`);
+  }
+
+  function startEdit(task: Task, from: "board" | "detail"): void {
+    setOpenId(task.id);
+    setEditValue(task.text);
+    setEditDescription(task.description);
+    setEditPriority(task.priority);
+    setEditFocus("input");
+    setReturnMode(from);
+    setMode("edit");
+  }
+
+  function commitEdit(): void {
+    if (openId === null) {
+      setMode(returnMode);
+      return;
+    }
+    const result = updateTask(openId, editValue, editDescription);
     if (result.status === "blocked") {
       setMessage(result.reason);
       return;
     }
-    const nextTasks = loadBoardTasks();
-    setTasks(nextTasks);
-    if (status !== null) {
-      const nextColumn = TASK_STATUSES.indexOf(status);
-      setColumn(nextColumn);
-      setRow(groupByStatus(nextTasks)[status].findIndex((candidate) => candidate.id === task.id));
+    if (result.status === "ok") setPriority(openId, editPriority);
+    reload();
+    setMode(returnMode);
+  }
+
+  function askDelete(task: Task, from: "board" | "detail"): void {
+    if (task.parentId === null && hasSubItems(task.id)) {
+      setMessage("Delete all sub-items first.");
+      return;
     }
+    setPendingDeleteId(task.id);
+    setReturnMode(from);
+    setMode("confirm-delete");
+  }
+
+  function confirmDelete(): void {
+    if (pendingDeleteId !== null) {
+      const result = removeTask(pendingDeleteId);
+      if (result.status === "blocked") setMessage(result.reason);
+      reload();
+      // Deleting the open card itself leaves nothing to return to.
+      setMode(pendingDeleteId === openId && returnMode === "detail" ? "board" : returnMode);
+    } else {
+      setMode(returnMode);
+    }
+    setPendingDeleteId(null);
   }
 
   useInput(
     (input, key) => {
       setMessage(undefined);
 
+      if (mode === "add" || mode === "add-subtask") {
+        if (key.escape) setMode(mode === "add" ? "board" : "detail");
+        return;
+      }
+
+      if (mode === "edit") {
+        if (key.escape) {
+          setMode(returnMode);
+        } else if (key.ctrl && input === "s") {
+          commitEdit();
+        } else if (key.tab) {
+          setEditFocus(cycleEditFocus(editFocus, key.shift));
+        } else if (editFocus === "priority" && (input === " " || key.return)) {
+          setEditPriority((priority) => !priority);
+        } else if (key.return && editFocus === "save") {
+          commitEdit();
+        } else if (key.return && editFocus === "cancel") {
+          setMode(returnMode);
+        }
+        return;
+      }
+
+      if (mode === "confirm-delete") {
+        if (input === "y" || key.return) {
+          confirmDelete();
+        } else if (input === "n" || key.escape) {
+          setPendingDeleteId(null);
+          setMode(returnMode);
+        }
+        return;
+      }
+
+      if (mode === "detail") {
+        if (!open) {
+          setMode("board");
+          return;
+        }
+        if (key.escape) {
+          setMode("board");
+          follow(tasks, open.id, open.status);
+        } else if (input === "e") {
+          startEdit(open, "detail");
+        } else if (input === "," || input === ".") {
+          const status = stepStatus(open.status, input === "." ? 1 : -1, false);
+          if (status !== open.status) {
+            const result = setStatus(open.id, status);
+            if (result.status === "blocked") setMessage(result.reason);
+            reload();
+          }
+        } else if (key.upArrow || input === "k") {
+          setSubRow(Math.max(selectedSubRow - 1, 0));
+        } else if (key.downArrow || input === "j") {
+          setSubRow(Math.min(selectedSubRow + 1, Math.max(subTasks.length - 1, 0)));
+        } else if ((input === " " || key.return) && subTasks[selectedSubRow]) {
+          const result = toggleTask(subTasks[selectedSubRow]!.id);
+          if (result.status === "blocked") setMessage(result.reason);
+          reload();
+        } else if (input === "s") {
+          setMode("add-subtask");
+        } else if (input === "x" && subTasks[selectedSubRow]) {
+          askDelete(subTasks[selectedSubRow]!, "detail");
+        } else if (input === "d") {
+          askDelete(open, "detail");
+        }
+        return;
+      }
+
+      // mode === "board"
       if (input === "q" || key.escape) {
         exit();
         return;
@@ -69,17 +270,25 @@ export function BoardPage({
       if (key.upArrow || input === "k") {
         setRow(Math.max(selectedRow - 1, 0));
       } else if (key.downArrow || input === "j") {
-        setRow(Math.min(selectedRow + 1, Math.max(columns[TASK_STATUSES[column]!].length - 1, 0)));
+        setRow(Math.min(selectedRow + 1, Math.max(columnCards.length - 1, 0)));
       } else if (input === "[") {
         selectColumn(column - 1);
       } else if (input === "]") {
         selectColumn(column + 1);
+      } else if (input === "p") {
+        cycleFilter();
+      } else if (input === "a") {
+        setMode("add");
       } else if (selected && (input === "," || input === ".")) {
-        const delta = input === "." ? 1 : -1;
-        const status = stepStatus(selected.status, delta, false);
-        if (status !== selected.status) changeStatus(selected, status);
-      } else if (selected && input === "r") {
-        changeStatus(selected, null);
+        changeStatus(selected, stepStatus(selected.status, input === "." ? 1 : -1, false));
+      } else if (selected && key.return) {
+        setOpenId(selected.id);
+        setSubRow(0);
+        setMode("detail");
+      } else if (selected && input === "e") {
+        startEdit(selected, "board");
+      } else if (selected && (input === "d" || input === "x")) {
+        askDelete(selected, "board");
       }
     },
     { isActive: active },
@@ -87,25 +296,102 @@ export function BoardPage({
 
   if (!visible) return <></>;
 
+  const pendingDelete = tasks.find((task) => task.id === pendingDeleteId);
+  const addListId = activeFilter ?? lists[0]?.id;
+  const addStatus = TASK_STATUSES[column]!;
+
+  if (mode === "edit") {
+    return (
+      <EditTaskModal
+        value={editValue}
+        onChange={setEditValue}
+        description={editDescription}
+        onDescriptionChange={setEditDescription}
+        onSubmit={commitEdit}
+        focus={editFocus}
+        priority={editPriority}
+      />
+    );
+  }
+
+  const showDetail = open && (mode === "detail" || mode === "add-subtask" || (mode === "confirm-delete" && returnMode === "detail"));
+
   return (
-    <Box flexDirection="row" flexGrow={1}>
-      {TASK_STATUSES.map((status, index) => (
-        <Box key={status} flexDirection="column" width="25%" paddingRight={1}>
-          <Text bold color={index === column ? theme.accent : undefined}>
-            {STATUS_LABELS[status]} ({columns[status].length})
+    <Box flexDirection="column" flexGrow={1}>
+      {showDetail ? (
+        <Box flexDirection="column">
+          <Text bold>
+            #{open.id} {open.text}
+            {open.priority ? <Text color={theme.accent}> ★</Text> : null}
           </Text>
-          {columns[status].map((task, cardIndex) => (
-            <Text
-              key={task.id}
-              wrap="truncate-end"
-              inverse={index === column && cardIndex === selectedRow}
-              strikethrough={status === "done"}
-            >
-              {`#${task.id} ${task.text}`}
+          <Text dimColor>
+            {STATUS_LABELS[open.status]} · list: {listName(open.listId)}
+          </Text>
+          <Box marginTop={1}>
+            {open.description.length > 0 ? (
+              <Text>{open.description}</Text>
+            ) : (
+              <Text dimColor>No description. Press e to add one.</Text>
+            )}
+          </Box>
+          <Box marginTop={1} flexDirection="column">
+            <Text bold>
+              Sub-items ({subTasks.filter((task) => task.done).length}/{subTasks.length})
             </Text>
-          ))}
+            {subTasks.length === 0 && <Text dimColor>None. Press s to add one.</Text>}
+            {subTasks.map((task, index) => (
+              <Text key={task.id} inverse={index === selectedSubRow} strikethrough={task.done}>
+                {`${task.done ? "[x]" : "[ ]"} #${task.id} ${task.text}`}
+              </Text>
+            ))}
+          </Box>
         </Box>
-      ))}
+      ) : (
+        <>
+          <Text dimColor>List: {activeFilter === null ? "all" : listName(activeFilter)} (p to change)</Text>
+          <Box flexDirection="row" flexGrow={1}>
+            {TASK_STATUSES.map((status, index) => (
+              <Box key={status} flexDirection="column" width="25%" paddingRight={1}>
+                <Text bold color={index === column ? theme.accent : undefined}>
+                  {STATUS_LABELS[status]} ({columns[status].length})
+                </Text>
+                {columns[status].map((task, cardIndex) => (
+                  <Text
+                    key={task.id}
+                    wrap="truncate-end"
+                    inverse={index === column && cardIndex === selectedRow}
+                    strikethrough={status === "done"}
+                  >
+                    {cardLabel(task, tasks)}
+                  </Text>
+                ))}
+              </Box>
+            ))}
+          </Box>
+        </>
+      )}
+      {mode === "confirm-delete" && pendingDelete && <Text>Delete "{pendingDelete.text}"? (y/n)</Text>}
+      {mode === "add" && addListId !== undefined && (
+        <AddTaskInput
+          label={`New task in ${STATUS_LABELS[addStatus]} (${listName(addListId)}): `}
+          onSubmit={(text) => {
+            const task = addTask(addListId, text, null, { status: addStatus });
+            follow(reload(), task.id, addStatus);
+            setMode("board");
+          }}
+        />
+      )}
+      {mode === "add-subtask" && open && (
+        <AddTaskInput
+          label="New sub-item: "
+          onSubmit={(text) => {
+            addTask(open.listId, text, open.id);
+            const next = reload();
+            setSubRow(next.filter((task) => task.parentId === open.id).length - 1);
+            setMode("detail");
+          }}
+        />
+      )}
     </Box>
   );
 }

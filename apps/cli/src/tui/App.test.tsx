@@ -5,7 +5,18 @@ import * as path from "path";
 import { PNG } from "pngjs";
 import { render } from "ink-testing-library";
 import { App } from "./App.js";
-import { addTask, createList, getDefaultListId, loadLists, loadTasks, setStatus, toggleTask } from "../store.js";
+import type { Page } from "./Sidebar.js";
+import {
+  addTask,
+  createList,
+  getDefaultListId,
+  getTask,
+  loadLists,
+  loadSubTasks,
+  loadTasks,
+  setStatus,
+  toggleTask,
+} from "../store.js";
 import { loadSettings, saveSettings } from "../settings.js";
 import { captureSnapshot, listSnapshots } from "../snapshots.js";
 
@@ -22,6 +33,11 @@ async function backspace(stdin: { write: (data: string) => void }, count: number
     stdin.write("\x7F");
     await delay();
   }
+}
+
+// Most tests exercise a list page; the app itself opens on the board.
+function listPage(): Page {
+  return { type: "list", listId: getDefaultListId() };
 }
 
 describe("App", () => {
@@ -43,7 +59,7 @@ describe("App", () => {
     addTask(getDefaultListId(), "Buy milk");
     addTask(getDefaultListId(), "Walk the dog");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("j");
@@ -62,7 +78,7 @@ describe("App", () => {
     addTask(getDefaultListId(), "Buy milk");
     addTask(getDefaultListId(), "Walk the dog");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     expect(lastFrame()).toContain("Progress 0 %");
@@ -78,7 +94,7 @@ describe("App", () => {
   it("removes the selected task after confirming with y", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("d");
@@ -94,7 +110,7 @@ describe("App", () => {
   it("does not remove the selected task when the delete is cancelled", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("d");
@@ -108,7 +124,7 @@ describe("App", () => {
   });
 
   it("adds a new task from the add-mode text input", async () => {
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("a");
@@ -128,7 +144,7 @@ describe("App", () => {
   it("adds a sub-item under the selected main item with s", async () => {
     addTask(getDefaultListId(), "Plan trip");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("s");
@@ -149,7 +165,7 @@ describe("App", () => {
     addTask(getDefaultListId(), "Plan trip");
     addTask(getDefaultListId(), "Book flights", 1);
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("j"); // select the sub-item
@@ -172,7 +188,7 @@ describe("App", () => {
     addTask(getDefaultListId(), "Plan trip");
     addTask(getDefaultListId(), "Book flights", 1);
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write(" "); // try to complete the main item
@@ -190,7 +206,7 @@ describe("App", () => {
     toggleTask(2);
     toggleTask(1);
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("j"); // select the sub-item
@@ -207,7 +223,7 @@ describe("App", () => {
     addTask(getDefaultListId(), "Plan trip");
     addTask(getDefaultListId(), "Book flights", 1);
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("d");
@@ -224,7 +240,7 @@ describe("App", () => {
     addTask(getDefaultListId(), "Plan trip");
     addTask(getDefaultListId(), "Book flights", 1);
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write(" ");
@@ -239,17 +255,21 @@ describe("App", () => {
     unmount();
   });
 
-  it("shows Todos highlighted in the sidebar by default and switches to Settings with Tab", async () => {
+  it("opens on the board and tabs through the lists to Settings", async () => {
+    addTask(getDefaultListId(), "Buy milk");
+
     const { stdin, lastFrame, unmount } = render(<App />);
     await delay();
 
-    expect(lastFrame()).toContain("Todos");
-    expect(lastFrame()).toContain("Settings");
-    expect(lastFrame()).not.toContain("Window width");
+    expect(lastFrame()).toContain("Backlog (1)");
+    expect(lastFrame()).toContain("#1 Buy milk");
+    expect(lastFrame()).not.toContain("[ ] #1 Buy milk");
 
-    stdin.write("\t"); // Todos -> Board
+    stdin.write("\t"); // Board -> Todos
     await delay();
-    stdin.write("\t"); // Board -> Settings
+    expect(lastFrame()).toContain("[ ] #1 Buy milk");
+
+    stdin.write("\t"); // Todos -> Settings
     await delay();
 
     expect(lastFrame()).toContain("Window width");
@@ -262,7 +282,7 @@ describe("App", () => {
     const { stdin, lastFrame, unmount } = render(<App />);
     await delay();
 
-    stdin.write("\x1B[Z"); // Shift+Tab
+    stdin.write("\x1B[Z"); // Shift+Tab: Board wraps around to Settings
     await delay();
 
     expect(lastFrame()).toContain("Window width");
@@ -271,7 +291,7 @@ describe("App", () => {
   });
 
   it("creates a new list with Ctrl+N and switches to it", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x0E"); // Ctrl+N
@@ -289,7 +309,7 @@ describe("App", () => {
   });
 
   it("cancels new-list creation with Escape", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x0E"); // Ctrl+N
@@ -306,7 +326,7 @@ describe("App", () => {
   });
 
   it("renames the current list with r and reflects it in the sidebar", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("r");
@@ -328,7 +348,7 @@ describe("App", () => {
     const other = createList("Other list");
     addTask(other.id, "Doomed task");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\t"); // Todos -> Other list
@@ -353,7 +373,7 @@ describe("App", () => {
   it("deletes a list from the sidebar with D without entering its content", async () => {
     createList("Other list");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x1B[D"); // Left -> nav focus
@@ -372,7 +392,7 @@ describe("App", () => {
     createList("Other list");
     addTask(getDefaultListId(), "Precious");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("D");
@@ -389,7 +409,7 @@ describe("App", () => {
   });
 
   it("refuses to delete the only list and shows a message", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("D");
@@ -405,7 +425,7 @@ describe("App", () => {
   it("does not trigger list deletion with D while typing in add mode", async () => {
     createList("Other list");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("a");
@@ -421,7 +441,7 @@ describe("App", () => {
   it("stops content keys from responding after Left moves focus to the sidebar", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x1B[D"); // Left arrow -> nav focus
@@ -437,7 +457,7 @@ describe("App", () => {
   it("restores content keys after Right moves focus back from the sidebar", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x1B[D"); // Left -> nav focus
@@ -455,7 +475,7 @@ describe("App", () => {
   it("keeps the content pane visible while the sidebar has focus", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x1B[D"); // Left -> nav focus
@@ -467,24 +487,23 @@ describe("App", () => {
   });
 
   it("cycles pages with Up/Down while the sidebar has focus, same as Tab", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x1B[D"); // Left -> nav focus
-    await delay();
-    stdin.write("\x1B[B"); // Down -> Board
     await delay();
     stdin.write("\x1B[B"); // Down -> Settings
     await delay();
 
     expect(lastFrame()).toContain("Window width");
 
-    stdin.write("\x1B[A"); // Up -> Board
-    await delay();
     stdin.write("\x1B[A"); // Up -> back to Todos
     await delay();
-
     expect(lastFrame()).not.toContain("Window width");
+
+    stdin.write("\x1B[A"); // Up -> Board
+    await delay();
+    expect(lastFrame()).toContain("Backlog (0)");
 
     unmount();
   });
@@ -493,7 +512,7 @@ describe("App", () => {
     addTask(getDefaultListId(), "Buy milk");
     addTask(getDefaultListId(), "Walk the dog");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x1B[D"); // Left -> nav focus
@@ -516,7 +535,7 @@ describe("App", () => {
   });
 
   it("renames a list from the sidebar without entering its content", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x1B[D"); // Left -> nav focus
@@ -537,7 +556,7 @@ describe("App", () => {
   });
 
   it("cancels a sidebar rename with Escape and leaves the name unchanged", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x1B[D"); // Left -> nav focus
@@ -556,7 +575,7 @@ describe("App", () => {
   });
 
   it("does nothing when r is pressed with the sidebar focused on Settings", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x1B[D"); // Left -> nav focus
@@ -575,7 +594,7 @@ describe("App", () => {
   it("keeps each list's tasks and selection independent when switching with Tab", async () => {
     addTask(getDefaultListId(), "Default list task");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("\x0E"); // Ctrl+N
@@ -587,11 +606,11 @@ describe("App", () => {
 
     expect(lastFrame()).not.toContain("Default list task");
 
-    stdin.write("\t"); // Second list -> Board
+    stdin.write("\t"); // Second list -> Settings
     await delay();
-    stdin.write("\t"); // Board -> Settings
+    stdin.write("\t"); // Settings -> Board
     await delay();
-    stdin.write("\t"); // Settings -> back to first list (Todos)
+    stdin.write("\t"); // Board -> first list (Todos)
     await delay();
 
     expect(lastFrame()).toContain("Default list task");
@@ -600,7 +619,7 @@ describe("App", () => {
   });
 
   it("does not switch pages with Tab while add-mode text entry is active", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("a");
@@ -616,7 +635,7 @@ describe("App", () => {
   it("edits the selected task's text and saves with Enter", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("e");
@@ -635,7 +654,7 @@ describe("App", () => {
   it("edits the selected task's text and saves via Tab to the Save button", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("e");
@@ -643,7 +662,9 @@ describe("App", () => {
     await backspace(stdin, 4);
     stdin.write("eggs");
     await delay();
-    stdin.write("\t"); // input -> priority
+    stdin.write("\t"); // input -> description
+    await delay();
+    stdin.write("\t"); // description -> priority
     await delay();
     stdin.write("\t"); // priority -> save
     await delay();
@@ -658,7 +679,7 @@ describe("App", () => {
   it("discards edits when Escape is pressed", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("e");
@@ -676,14 +697,16 @@ describe("App", () => {
   it("discards edits when tabbing to Cancel and pressing Enter", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("e");
     await delay();
     stdin.write("zzz");
     await delay();
-    stdin.write("\t"); // input -> priority
+    stdin.write("\t"); // input -> description
+    await delay();
+    stdin.write("\t"); // description -> priority
     await delay();
     stdin.write("\t"); // priority -> save
     await delay();
@@ -700,12 +723,14 @@ describe("App", () => {
   it("toggles the priority flag from the edit modal and saves it", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("e");
     await delay();
-    stdin.write("\t"); // input -> priority
+    stdin.write("\t"); // input -> description
+    await delay();
+    stdin.write("\t"); // description -> priority
     await delay();
     stdin.write(" "); // toggle priority on
     await delay();
@@ -722,7 +747,7 @@ describe("App", () => {
   it("does not switch pages with Tab while the edit modal is open", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("e");
@@ -738,7 +763,7 @@ describe("App", () => {
   it("blocks saving an edit that clears all the task's text", async () => {
     addTask(getDefaultListId(), "Buy milk");
 
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("e");
@@ -753,12 +778,10 @@ describe("App", () => {
   });
 
   it("saves an edited window width from the Settings page and applies it live", async () => {
-    const { stdin, unmount } = render(<App />);
+    const { stdin, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
-    stdin.write("\t"); // switch to Board
-    await delay();
-    stdin.write("\t"); // switch to Settings
+    stdin.write("\t"); // Todos -> Settings
     await delay();
     stdin.write("\r"); // start editing width
     await delay();
@@ -773,12 +796,10 @@ describe("App", () => {
   });
 
   it("cycles the background from the Settings page and persists it", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
-    stdin.write("\t"); // switch to Board
-    await delay();
-    stdin.write("\t"); // switch to Settings
+    stdin.write("\t"); // Todos -> Settings
     await delay();
     stdin.write("\x1B[C"); // focus content
     await delay();
@@ -803,7 +824,7 @@ describe("App", () => {
     fs.writeFileSync(file, PNG.sync.write(png));
     saveSettings({ backgroundImage: file });
 
-    const { lastFrame, unmount } = render(<App />);
+    const { lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     expect(lastFrame()).toContain("▀");
@@ -815,7 +836,7 @@ describe("App", () => {
   it("warns instead of crashing when the background image can't be loaded", async () => {
     saveSettings({ backgroundImage: "/nonexistent/bg.png" });
 
-    const { lastFrame, unmount } = render(<App />);
+    const { lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     expect(lastFrame()).toContain("Could not load background image");
@@ -844,7 +865,7 @@ describe("App", () => {
     addTask(getDefaultListId(), "Buy milk");
     captureSnapshot("2026-08-20");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("h");
@@ -859,7 +880,7 @@ describe("App", () => {
   it("closes the snapshots modal with Escape without changing the view", async () => {
     captureSnapshot("2026-08-20");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("h");
@@ -876,7 +897,7 @@ describe("App", () => {
     addTask(getDefaultListId(), "Buy milk");
     captureSnapshot("2026-08-20");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("h");
@@ -900,7 +921,7 @@ describe("App", () => {
     addTask(getDefaultListId(), "Buy milk");
     captureSnapshot("2026-08-20");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("h");
@@ -919,7 +940,7 @@ describe("App", () => {
   it("deletes a snapshot from the modal after confirming with y", async () => {
     captureSnapshot("2026-08-20");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
+    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
     await delay();
 
     stdin.write("h");
@@ -938,73 +959,94 @@ describe("App", () => {
   });
 
   describe("status board", () => {
-    it("m sends the selected task to the board's backlog and tags it in the list", async () => {
+    it("t cycles the selected task through the columns and back to backlog", async () => {
       addTask(getDefaultListId(), "Buy milk");
 
-      const { stdin, lastFrame, unmount } = render(<App />);
+      const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
       await delay();
 
-      stdin.write("m");
-      await delay();
-
-      expect(loadTasks(getDefaultListId())[0]!.status).toBe("backlog");
       expect(lastFrame()).toContain("[Backlog]");
 
-      unmount();
-    });
-
-    it("t steps the selected task through the statuses and back off the board", async () => {
-      addTask(getDefaultListId(), "Buy milk");
-
-      const { stdin, unmount } = render(<App />);
-      await delay();
-
-      const seen: (string | null)[] = [];
-      for (let i = 0; i < 5; i++) {
+      const seen: string[] = [];
+      for (let i = 0; i < 4; i++) {
         stdin.write("t");
         await delay();
         seen.push(loadTasks(getDefaultListId())[0]!.status);
       }
 
-      expect(seen).toEqual(["backlog", "todo", "in-progress", "done", null]);
+      expect(seen).toEqual(["todo", "in-progress", "done", "backlog"]);
 
       unmount();
     });
 
-    it("shows board tasks from every list in their columns", async () => {
+    it("shows cards from every list in their columns, with sub-items as a checklist count", async () => {
       const other = createList("Other list");
-      setStatus(addTask(getDefaultListId(), "Buy milk").id, "backlog");
-      setStatus(addTask(other.id, "Write report").id, "in-progress");
-      addTask(getDefaultListId(), "Not on the board");
+      const parent = addTask(getDefaultListId(), "Buy milk");
+      addTask(getDefaultListId(), "Check the date", parent.id);
+      setStatus(addTask(other.id, "Write report", null, { description: "Q4 numbers" }).id, "in-progress");
 
-      const { stdin, lastFrame, unmount } = render(<App />);
-      await delay();
-
-      stdin.write("\x1B[D"); // Left -> nav focus
-      await delay();
-      stdin.write("\x1B[A"); // Up -> Settings
-      await delay();
-      stdin.write("\x1B[A"); // Up -> Board
+      const { lastFrame, unmount } = render(<App />);
       await delay();
 
       const frame = lastFrame()!;
       expect(frame).toContain("Backlog (1)");
       expect(frame).toContain("In progress (1)");
-      expect(frame).toContain("#1 Buy milk");
-      expect(frame).toContain("#2 Write report");
-      expect(frame).not.toContain("Not on the board");
+      expect(frame).toContain("#1 Buy milk [0/1]");
+      expect(frame).toContain("#3 Write report ☰");
+      expect(frame).not.toContain("Check the date");
 
       unmount();
     });
 
-    it("moves the selected card between columns with . and , and removes it with r", async () => {
-      setStatus(addTask(getDefaultListId(), "Buy milk").id, "backlog");
+    it("filters the board to one list with p", async () => {
+      const other = createList("Other list");
+      addTask(getDefaultListId(), "Buy milk");
+      addTask(other.id, "Write report");
 
       const { stdin, lastFrame, unmount } = render(<App />);
       await delay();
 
-      stdin.write("\t"); // Todos -> Board
+      expect(lastFrame()).toContain("List: all");
+      stdin.write("p"); // Todos only
       await delay();
+      expect(lastFrame()).toContain("List: Todos");
+      expect(lastFrame()).toContain("Buy milk");
+      expect(lastFrame()).not.toContain("Write report");
+
+      stdin.write("p"); // Other list only
+      await delay();
+      expect(lastFrame()).not.toContain("Buy milk");
+      expect(lastFrame()).toContain("Write report");
+
+      unmount();
+    });
+
+    it("adds a card to the selected column with a", async () => {
+      const { stdin, lastFrame, unmount } = render(<App />);
+      await delay();
+
+      stdin.write("]"); // To-do column
+      await delay();
+      stdin.write("a");
+      await delay();
+      expect(lastFrame()).toContain("New task in To-do (Todos):");
+      stdin.write("Plan sprint");
+      await delay();
+      stdin.write("\r");
+      await delay();
+
+      expect(loadTasks(getDefaultListId())).toMatchObject([{ text: "Plan sprint", status: "todo" }]);
+      expect(lastFrame()).toContain("To-do (1)");
+
+      unmount();
+    });
+
+    it("moves the selected card between columns with . and ,", async () => {
+      addTask(getDefaultListId(), "Buy milk");
+
+      const { stdin, lastFrame, unmount } = render(<App />);
+      await delay();
+
       stdin.write(".");
       await delay();
       stdin.write(".");
@@ -1017,9 +1059,22 @@ describe("App", () => {
       await delay();
       expect(loadTasks(getDefaultListId())[0]!.status).toBe("todo");
 
-      stdin.write("r");
+      unmount();
+    });
+
+    it("deletes the selected card with d after confirming", async () => {
+      addTask(getDefaultListId(), "Buy milk");
+
+      const { stdin, lastFrame, unmount } = render(<App />);
       await delay();
-      expect(loadTasks(getDefaultListId())[0]!.status).toBeNull();
+
+      stdin.write("d");
+      await delay();
+      expect(lastFrame()).toContain('Delete "Buy milk"? (y/n)');
+      stdin.write("y");
+      await delay();
+
+      expect(loadTasks(getDefaultListId())).toEqual([]);
       expect(lastFrame()).toContain("Backlog (0)");
 
       unmount();
@@ -1031,8 +1086,6 @@ describe("App", () => {
       const { stdin, lastFrame, unmount } = render(<App />);
       await delay();
 
-      stdin.write("\t"); // Todos -> Board
-      await delay();
       stdin.write("]"); // select the In progress column
       await delay();
       stdin.write("]");
@@ -1042,13 +1095,124 @@ describe("App", () => {
 
       expect(loadTasks(getDefaultListId())[0]).toMatchObject({ done: true, status: "done" });
 
-      stdin.write("\x1B[Z"); // Shift+Tab -> back to Todos
+      stdin.write("\t"); // Board -> Todos
       await delay();
 
       expect(lastFrame()).toContain("[x] #1 Buy milk");
       expect(lastFrame()).toContain("[Done]");
 
       unmount();
+    });
+
+    describe("card detail", () => {
+      it("opens with enter to show the description and sub-items, and closes with esc", async () => {
+        const parent = addTask(getDefaultListId(), "Fix login", null, { description: "Users get logged out." });
+        addTask(getDefaultListId(), "Find the timeout", parent.id);
+
+        const { stdin, lastFrame, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("\r");
+        await delay();
+
+        const frame = lastFrame()!;
+        expect(frame).toContain("#1 Fix login");
+        expect(frame).toContain("Backlog · list: Todos");
+        expect(frame).toContain("Users get logged out.");
+        expect(frame).toContain("Sub-items (0/1)");
+        expect(frame).toContain("[ ] #2 Find the timeout");
+
+        stdin.write("\x1B");
+        await delay();
+        expect(lastFrame()).toContain("Backlog (1)");
+
+        unmount();
+      });
+
+      it("toggles and adds sub-items from the checklist", async () => {
+        const parent = addTask(getDefaultListId(), "Fix login");
+        const child = addTask(getDefaultListId(), "Find the timeout", parent.id);
+
+        const { stdin, lastFrame, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("\r");
+        await delay();
+        stdin.write(" ");
+        await delay();
+        expect(getTask(child.id)?.done).toBe(true);
+        expect(lastFrame()).toContain("Sub-items (1/1)");
+
+        stdin.write("s");
+        await delay();
+        stdin.write("Write a test");
+        await delay();
+        stdin.write("\r");
+        await delay();
+
+        expect(loadSubTasks(parent.id).map((t) => t.text)).toEqual(["Find the timeout", "Write a test"]);
+        expect(lastFrame()).toContain("Sub-items (1/2)");
+
+        unmount();
+      });
+
+      it("edits the title and a multi-line description, saving with ctrl+s", async () => {
+        addTask(getDefaultListId(), "Fix login");
+
+        const { stdin, lastFrame, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("\r"); // open the card
+        await delay();
+        stdin.write("e");
+        await delay();
+        stdin.write(" bug");
+        await delay();
+        stdin.write("\t"); // title -> description
+        await delay();
+        stdin.write("Logged out after idling.");
+        await delay();
+        stdin.write("\r"); // a line break, not a save
+        await delay();
+        stdin.write("Repro: wait 5m");
+        await delay();
+        stdin.write("\x13"); // Ctrl+S
+        await delay();
+
+        expect(getTask(1)).toMatchObject({
+          text: "Fix login bug",
+          description: "Logged out after idling.\nRepro: wait 5m",
+        });
+        // Back on the card, showing the new details.
+        expect(lastFrame()).toContain("#1 Fix login bug");
+        expect(lastFrame()).toContain("Repro: wait 5m");
+
+        unmount();
+      });
+
+      it("moves the open card with . and deletes it with d", async () => {
+        addTask(getDefaultListId(), "Fix login");
+
+        const { stdin, lastFrame, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("\r");
+        await delay();
+        stdin.write(".");
+        await delay();
+        expect(getTask(1)?.status).toBe("todo");
+        expect(lastFrame()).toContain("To-do · list: Todos");
+
+        stdin.write("d");
+        await delay();
+        stdin.write("y");
+        await delay();
+
+        expect(getTask(1)).toBeUndefined();
+        expect(lastFrame()).toContain("To-do (0)");
+
+        unmount();
+      });
     });
   });
 });

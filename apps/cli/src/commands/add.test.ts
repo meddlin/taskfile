@@ -38,6 +38,16 @@ describe("addItem", () => {
     expect(tasks.map((t) => t.text)).toEqual(["Buy milk", "Walk the dog"]);
   });
 
+  it("puts the new task in the backlog with its description", () => {
+    addItem("Fix login", "Users get logged out after 5 minutes.");
+
+    expect(loadTasks(getDefaultListId())[0]).toMatchObject({
+      text: "Fix login",
+      description: "Users get logged out after 5 minutes.",
+      status: "backlog",
+    });
+  });
+
   it("prints a confirmation message", () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 

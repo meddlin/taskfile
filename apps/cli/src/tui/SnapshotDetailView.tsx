@@ -11,7 +11,7 @@ export function SnapshotDetailView({ detail }: { detail: SnapshotDetail }): Reac
           <Text bold underline>
             {list.name}
           </Text>
-          <TaskList tasks={list.tasks} selectedIndex={-1} />
+          <TaskList tasks={list.tasks} selectedIndex={-1} showStatus={false} />
         </Box>
       ))}
     </Box>

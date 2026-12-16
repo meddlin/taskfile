@@ -82,24 +82,16 @@ describe("TaskStore", () => {
   });
 
   describe("status board", () => {
-    it("puts tasks on the board in the column matching their checkbox, across lists", () => {
+    it("puts new tasks in the backlog, or in the column asked for, across lists", () => {
       const [list] = store.loadLists();
       const other = ok(store.createList("Other"));
-      const open = ok(store.addTask(list!.id, "open"));
-      const finished = ok(store.addTask(other.id, "finished"));
-      ok(store.toggleTask(finished.id));
-      ok(store.addTask(list!.id, "off board"));
+      ok(store.addTask(list!.id, "open"));
+      ok(store.addTask(other.id, "shipped", { status: "done" }));
 
-      expect(ok(store.moveToBoard(open.id)).status).toBe("backlog");
-      expect(ok(store.moveToBoard(finished.id)).status).toBe("done");
-      expect(store.loadBoardTasks().map((t) => t.text)).toEqual(["open", "finished"]);
-    });
-
-    it("keeps an existing column when sent to the board again", () => {
-      const [list] = store.loadLists();
-      const task = ok(store.addTask(list!.id, "a"));
-      ok(store.setStatus(task.id, "in-progress"));
-      expect(ok(store.moveToBoard(task.id)).status).toBe("in-progress");
+      expect(store.loadBoardTasks().map((t) => [t.text, t.status, t.done])).toEqual([
+        ["open", "backlog", false],
+        ["shipped", "done", true],
+      ]);
     });
 
     it("syncs the done checkbox with the done column", () => {
@@ -108,34 +100,101 @@ describe("TaskStore", () => {
 
       expect(ok(store.setStatus(task.id, "done"))).toMatchObject({ status: "done", done: true });
       expect(ok(store.setStatus(task.id, "todo"))).toMatchObject({ status: "todo", done: false });
-      expect(ok(store.setStatus(task.id, "done")).done).toBe(true);
-      // Taking it off the board leaves the checkbox alone.
-      expect(ok(store.setStatus(task.id, null))).toMatchObject({ status: null, done: true });
-      expect(store.loadBoardTasks()).toEqual([]);
     });
 
     it("reports an unknown task as not-found", () => {
       expect(store.setStatus(999, "todo")).toEqual({ status: "not-found" });
-      expect(store.moveToBoard(999)).toEqual({ status: "not-found" });
+      expect(store.updateTask(999, { text: "x", description: "" })).toEqual({ status: "not-found" });
+      expect(store.setPriority(999, true)).toEqual({ status: "not-found" });
     });
 
     it("won't move a parent with open sub-items to done, and reopens it with its sub-item", () => {
       const [list] = store.loadLists();
       const parent = ok(store.addTask(list!.id, "parent"));
-      const raw = new DatabaseSync(file);
-      const child = Number(
-        raw
-          .prepare("INSERT INTO tasks (text, done, createdAt, parentId, listId) VALUES ('child', 0, ?, ?, ?)")
-          .run(new Date().toISOString(), parent.id, list!.id).lastInsertRowid,
-      );
-      raw.close();
+      const child = ok(store.addSubTask(parent.id, "child"));
 
       expect(store.setStatus(parent.id, "done")).toMatchObject({ status: "blocked" });
 
-      ok(store.setStatus(child, "done"));
+      ok(store.setStatus(child.id, "done"));
       ok(store.setStatus(parent.id, "done"));
-      ok(store.setStatus(child, "todo"));
+      ok(store.setStatus(child.id, "todo"));
       expect(store.loadBoardTasks().find((t) => t.id === parent.id)).toMatchObject({ status: "todo", done: false });
+    });
+
+    it("files tasks without a column (old databases, older builds) by their checkbox on open", () => {
+      const [list] = store.loadLists();
+      const open = ok(store.addTask(list!.id, "open"));
+      const finished = ok(store.addTask(list!.id, "finished", { status: "done" }));
+      store.close();
+      const raw = new DatabaseSync(file);
+      raw.prepare("UPDATE tasks SET status = NULL").run();
+      raw.close();
+
+      store = new TaskStore(file);
+      const raw2 = new DatabaseSync(file);
+      const stored = raw2.prepare("SELECT id, status FROM tasks ORDER BY id").all();
+      raw2.close();
+      expect(stored).toEqual([
+        { id: open.id, status: "backlog" },
+        { id: finished.id, status: "done" },
+      ]);
+    });
+  });
+
+  describe("titles and descriptions", () => {
+    it("stores a trimmed description with a new task", () => {
+      const [list] = store.loadLists();
+      const task = ok(store.addTask(list!.id, "Fix login", { description: "  Users get logged out.\nRepro: idle  " }));
+      expect(task.description).toBe("Users get logged out.\nRepro: idle");
+      expect(ok(store.addTask(list!.id, "Plain")).description).toBe("");
+    });
+
+    it("updates the title and description together, refusing an empty title", () => {
+      const [list] = store.loadLists();
+      const task = ok(store.addTask(list!.id, "Fix login", { description: "old" }));
+
+      expect(ok(store.updateTask(task.id, { text: " Fix login bug ", description: "new\nnotes" }))).toMatchObject({
+        text: "Fix login bug",
+        description: "new\nnotes",
+      });
+      expect(store.updateTask(task.id, { text: "  ", description: "lost" })).toEqual({
+        status: "blocked",
+        reason: "Task title cannot be empty.",
+      });
+      expect(store.loadTasks(list!.id)[0]).toMatchObject({ text: "Fix login bug", description: "new\nnotes" });
+    });
+
+    it("adds the description column to a database the CLI created before descriptions", () => {
+      store.close();
+      fs.rmSync(file);
+      const raw = new DatabaseSync(file);
+      raw.exec("CREATE TABLE lists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, createdAt TEXT NOT NULL)");
+      raw.exec(
+        "CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, createdAt TEXT NOT NULL, parentId INTEGER, priority INTEGER NOT NULL DEFAULT 0, listId INTEGER, status TEXT)",
+      );
+      raw.prepare("INSERT INTO lists (name, createdAt) VALUES ('Todos', '')").run();
+      raw.prepare("INSERT INTO tasks (text, createdAt, listId) VALUES ('Old task', '', 1)").run();
+      raw.close();
+
+      store = new TaskStore(file);
+      expect(store.loadTasks(1)).toMatchObject([{ text: "Old task", description: "", status: "backlog" }]);
+    });
+  });
+
+  describe("priority", () => {
+    it("carries a parent's priority over to its sub-items", () => {
+      const [list] = store.loadLists();
+      const parent = ok(store.addTask(list!.id, "parent"));
+      const child = ok(store.addSubTask(parent.id, "child"));
+
+      ok(store.setPriority(parent.id, true));
+      expect(store.loadBoardTasks().map((t) => [t.id, t.priority])).toEqual([
+        [parent.id, true],
+        [child.id, true],
+      ]);
+
+      ok(store.setPriority(child.id, false));
+      expect(store.loadBoardTasks().map((t) => t.priority)).toEqual([true, false]);
     });
   });
 
