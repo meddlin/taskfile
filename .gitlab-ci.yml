@@ -1,0 +1,233 @@
+# GitLab CI for Taskfile: the GitLab counterpart of .github/workflows. Auto DevOps is off for the project.
+#
+# Each job runs where it has to:
+# - `linux` (runner #2, the Docker runner on the GitLab server, amd64): everything that doesn't need a Mac.
+#   Build, unit tests, the Opengrep scan, and the Debian installer.
+# - `macos` (the MacBook Pro's shell runner, one job at a time): only the macOS builds. The packaged desktop
+#   app (package-desktop.yml) and the macOS .pkg installer.
+#
+# Every merge request runs build, test and the scan, plus the desktop package when the MR touches the desktop
+# app, the web app or the lockfile. Pushes to main rerun build, test and the scan. The installer jobs are manual,
+# as release-installers.yml is (it only runs from "Run workflow"); start them from the pipeline page.
+#
+# Not ported, and staying in .github/workflows:
+# - release-desktop.yml: signs and notarizes with secrets kept in GitHub environments, and installed desktop apps
+#   update from GitHub Releases (apps/desktop/src/main/releaseFeed.ts), so a release has to land there.
+# - release-installers.yml's Windows installer (no Windows runner here) and its GitHub Release step.
+# - Dependabot and CodeQL (GitHub features with no free GitLab equivalent configured here).
+#
+# GitHub's release downloads crawl from this network, so the scan takes the Opengrep binary from the shared mirror
+# on this GitLab (meddlin/ci-tools). Runner #2 gives each job at most 4 CPUs and 2.5 GB of memory (exit code 137
+# means it ran out) and has no shared cache server, so the Linux jobs start from a clean image each time.
+
+workflow:
+  auto_cancel:
+    # A newer push to the same branch cancels the jobs of the older pipeline.
+    on_new_commit: interruptible
+  rules:
+    # Pipelines for merge requests
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # A branch with an open MR already gets the MR pipeline; skip the duplicate
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    # Pushes to main (after a merge)
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    # Build > Pipelines > Run pipeline
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+stages: [scan, build, test, package]
+
+variables:
+  npm_config_audit: "false"
+  npm_config_fund: "false"
+
+.linux:
+  tags: [linux, docker]
+  # Node 24, as the GitHub workflows use. The full image has git and curl.
+  image: node:24-trixie
+  interruptible: true
+  variables:
+    # Only the macOS packaging jobs need the Electron binary (~100 MB from GitHub). Electron's install script
+    # skips the download for any non-empty value, so this must not be set at all on those jobs.
+    ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+# The runner's launchd PATH has Homebrew but neither nvm nor /usr/local/bin, so load Node 24 from nvm.
+.macos:
+  tags: [macos, arm64]
+  interruptible: true
+  before_script:
+    - export NVM_DIR="$HOME/.nvm"
+    - . "$NVM_DIR/nvm.sh"
+    - nvm use 24 || nvm install 24
+    - node --version && npm --version
+
+# ---- Linux ---------------------------------------------------------------------------------------------
+
+# opengrep.yml. Fails on any finding not silenced with an in-source `nosemgrep` comment.
+opengrep:
+  extends: .linux
+  stage: scan
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  timeout: 15m
+  variables:
+    OPENGREP_VERSION: "2.1.0"
+    OPENGREP_ASSET: opengrep_linux_x86
+    OPENGREP_SHA256: d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974
+    # The rule set opengrep.yml pins.
+    OPENGREP_RULES_SHA: f1d2b562b414783763fd02a6ed2736eaed622efa
+  script:
+    # Binary and rules go outside the checkout, so the scan never sees them.
+    - tools="$(mktemp -d)"
+    - |
+      curl --fail --location --silent --show-error --output "${tools}/opengrep" \
+        "${CI_API_V4_URL}/projects/meddlin%2Fci-tools/packages/generic/opengrep/${OPENGREP_VERSION}/${OPENGREP_ASSET}"
+      echo "${OPENGREP_SHA256}  ${tools}/opengrep" | sha256sum --check
+      chmod +x "${tools}/opengrep"
+    # Only the two rule directories the scan uses, from a single commit: a small fetch even from GitHub.
+    - |
+      git init -q "${tools}/rules"
+      git -C "${tools}/rules" remote add origin https://github.com/opengrep/opengrep-rules.git
+      git -C "${tools}/rules" sparse-checkout set typescript javascript
+      git -C "${tools}/rules" fetch -q --depth 1 --filter=blob:none origin "${OPENGREP_RULES_SHA}"
+      git -C "${tools}/rules" checkout -q FETCH_HEAD
+    # Tests are not shipped, and the i18next rule is a portability nudge that flags every user-facing string in
+    # the English-only apps.
+    - |
+      "${tools}/opengrep" scan \
+        --config "${tools}/rules/typescript" \
+        --config "${tools}/rules/javascript" \
+        --exclude node_modules \
+        --exclude dist \
+        --exclude '*.test.ts' \
+        --exclude '*.test.tsx' \
+        --exclude-rule opengrep-rules.typescript.react.portability.i18next.jsx-not-internationalized \
+        --sarif-output=opengrep.sarif \
+        .
+    # Opengrep still lists findings silenced with `nosemgrep` (marked as suppressed in the SARIF), and `--error`
+    # would fail on them, so gate on unsuppressed results only.
+    - |
+      node -e '
+        const sarif = JSON.parse(require("fs").readFileSync("opengrep.sarif", "utf8"));
+        const open = sarif.runs.flatMap((run) => run.results ?? []).filter((r) => !(r.suppressions ?? []).length);
+        for (const r of open) {
+          const loc = r.locations[0].physicalLocation;
+          console.log(`${r.ruleId} ${loc.artifactLocation.uri}:${loc.region.startLine}`);
+        }
+        console.log(`${open.length} unsuppressed finding(s)`);
+        process.exit(open.length ? 1 : 0);
+      '
+  artifacts:
+    when: always
+    expose_as: Opengrep SARIF
+    paths: [opengrep.sarif]
+    expire_in: 30 days
+
+# ci-build.yml
+build:
+  extends: .linux
+  stage: build
+  needs: []
+  timeout: 20m
+  script:
+    - npm ci
+    - npm run build
+    # Confirms the compiled output actually loads and runs, not just that tsc succeeded.
+    - node apps/cli/dist/index.js --help
+
+# ci-tests.yml
+test:
+  extends: .linux
+  stage: test
+  needs: []
+  timeout: 20m
+  script:
+    - npm ci
+    - npm test
+
+# release-installers.yml, Debian part: build the .deb for both architectures, then install the amd64 one the way a
+# user would, in a container that has never seen the app (the job runs as root, so no sudo), and run it.
+installers:linux:
+  extends: .linux
+  stage: package
+  needs: [build, test]
+  rules:
+    - when: manual
+      allow_failure: true
+  timeout: 30m
+  script:
+    - npm ci
+    - npm run installers -- --platform linux --arch all
+    - dpkg -i apps/cli/release/taskfile_*_amd64.deb
+    - expected="$(node -p "require('./apps/cli/package.json').version")"
+    - |
+      (
+        export HOME="$(mktemp -d)"
+        test "$(taskfile --version)" = "$expected"
+        taskfile add "smoke test"
+        taskfile list | grep "smoke test"
+      )
+    - apt-get remove -y taskfile
+    - test ! -e /usr/bin/taskfile
+    - test ! -e /usr/lib/taskfile
+  artifacts:
+    paths: [apps/cli/release/*.deb]
+    expire_in: 14 days
+
+# ---- macOS ---------------------------------------------------------------------------------------------
+
+# package-desktop.yml: package the desktop app unsigned and run the packaged app's smoke test (headless: it only
+# talks to the bundled server, against a throwaway HOME). This is the one check that the macOS bundle still comes
+# together and starts (bundled web server, node:sqlite inside Electron).
+package-desktop:
+  extends: .macos
+  stage: package
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - apps/desktop/**/*
+        - apps/web/**/*
+        - package-lock.json
+        - .gitlab-ci.yml
+    - if: $CI_PIPELINE_SOURCE == "web"
+  timeout: 30m
+  script:
+    - npm ci
+    - npm run build -w @taskfile/web
+    - npm run package -w @taskfile/desktop
+    - node apps/desktop/scripts/smoke.mjs apps/desktop/release/mac-arm64/Taskfile.app/Contents/MacOS/Taskfile
+
+# release-installers.yml, macOS part: build the .pkg for both architectures. The GitHub job then installs it with
+# `sudo installer`, but this runner is a developer's own Mac, so instead the job expands the arm64 package and runs
+# the payload's bundled Node runtime and app directly, against a throwaway HOME. That still proves the runtime,
+# node:sqlite and the app work outside the build tree; the launcher is only checked for the path it execs.
+installers:macos:
+  extends: .macos
+  stage: package
+  needs: [build, test]
+  rules:
+    - when: manual
+      allow_failure: true
+  timeout: 30m
+  script:
+    - npm ci
+    - npm run installers -- --platform macos --arch all
+    - expanded="$(mktemp -d)/pkg"
+    - pkgutil --expand-full apps/cli/release/taskfile-*-macos-arm64.pkg "$expanded"
+    - payload="$expanded/Payload"
+    - grep -q '/usr/local/lib/taskfile/runtime/node' "$payload/bin/taskfile"
+    - expected="$(node -p "require('./apps/cli/package.json').version")"
+    - |
+      (
+        export HOME="$(mktemp -d)"
+        taskfile() { "$payload/lib/taskfile/runtime/node" "$payload/lib/taskfile/app/dist/index.js" "$@"; }
+        test "$(taskfile --version)" = "$expected"
+        taskfile add "smoke test"
+        taskfile list | grep "smoke test"
+      )
+  artifacts:
+    paths: [apps/cli/release/*.pkg]
+    expire_in: 14 days
