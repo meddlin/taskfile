@@ -2,6 +2,14 @@
 
 ## Features
 
+Work tracking
+
+- [x] The Kanban board is the default view (TUI opens on it; it's the web app's home page)
+    - [x] Every task sits in a column: Backlog, To-do, In progress or Done
+    - [x] Filter the board to one list
+    - [x] Card detail view: title, description, column, priority and a sub-item checklist
+- [x] Tasks have a title and a multi-line description
+
 Core Features
 
 - [x] Create todo items

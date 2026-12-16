@@ -2,22 +2,25 @@ import { DatabaseSync } from "node:sqlite";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { TASK_STATUSES, type TaskStatus } from "./board.js";
+import { defaultStatus, TASK_STATUSES, type TaskStatus } from "./board.js";
 
 export interface Task {
   id: number;
+  // The task's title. The column predates descriptions, so it keeps its original name.
   text: string;
+  description: string;
   done: boolean;
   parentId: number | null;
   priority: boolean;
   listId: number;
-  status: TaskStatus | null;
+  status: TaskStatus;
   createdAt: string;
 }
 
 interface TaskRow {
   id: number;
   text: string;
+  description: string | null;
   done: number;
   parentId: number | null;
   priority: number;
@@ -58,6 +61,8 @@ export type ListUpdateResult =
   | { status: "not-found" }
   | { status: "blocked"; reason: string };
 
+const TASK_COLUMNS = "id, text, description, done, parentId, priority, listId, status, createdAt";
+
 let db: DatabaseSync | undefined;
 let dbPath: string | undefined;
 
@@ -73,11 +78,12 @@ function rowToTask(row: TaskRow): Task {
   return {
     id: row.id,
     text: row.text,
+    description: row.description ?? "",
     done: !!row.done,
     parentId: row.parentId,
     priority: !!row.priority,
     listId: row.listId,
-    status: TASK_STATUSES.find((status) => status === row.status) ?? null,
+    status: TASK_STATUSES.find((status) => status === row.status) ?? defaultStatus(!!row.done),
     createdAt: row.createdAt,
   };
 }
@@ -104,7 +110,8 @@ function ensureSchema(database: DatabaseSync): void {
       parentId INTEGER REFERENCES tasks(id),
       priority INTEGER NOT NULL DEFAULT 0,
       listId INTEGER REFERENCES lists(id),
-      status TEXT
+      status TEXT,
+      description TEXT NOT NULL DEFAULT ''
     )
   `);
 
@@ -140,25 +147,30 @@ function ensureSchema(database: DatabaseSync): void {
   `);
 
   const columns = database.prepare("PRAGMA table_info(tasks)").all() as unknown as { name: string }[];
-  const hasParentId = columns.some((column) => column.name === "parentId");
-  if (!hasParentId) {
+  const hasColumn = (name: string): boolean => columns.some((column) => column.name === name);
+
+  if (!hasColumn("parentId")) {
     database.exec("ALTER TABLE tasks ADD COLUMN parentId INTEGER REFERENCES tasks(id)");
   }
-
-  const hasPriority = columns.some((column) => column.name === "priority");
-  if (!hasPriority) {
+  if (!hasColumn("priority")) {
     database.exec("ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 0");
   }
-
-  const hasListId = columns.some((column) => column.name === "listId");
-  if (!hasListId) {
+  if (!hasColumn("listId")) {
     database.exec("ALTER TABLE tasks ADD COLUMN listId INTEGER REFERENCES lists(id)");
   }
-
-  const hasStatus = columns.some((column) => column.name === "status");
-  if (!hasStatus) {
+  if (!hasColumn("status")) {
     database.exec("ALTER TABLE tasks ADD COLUMN status TEXT");
   }
+  if (!hasColumn("description")) {
+    database.exec("ALTER TABLE tasks ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+  }
+
+  // Every task lives on the board. Tasks from before that (or written by an older build sharing
+  // this file) get the column matching their checkbox. Runs on every open, so it stays cheap.
+  database.exec(
+    `UPDATE tasks SET status = CASE WHEN done THEN 'done' ELSE 'backlog' END
+     WHERE status IS NULL OR status NOT IN (${TASK_STATUSES.map((status) => `'${status}'`).join(", ")})`,
+  );
 
   const { count } = database.prepare("SELECT COUNT(*) AS count FROM lists").get() as unknown as { count: number };
   let defaultListId: number;
@@ -197,10 +209,19 @@ export function getDb(): DatabaseSync {
   return db;
 }
 
+function getTaskRow(id: number): TaskRow | undefined {
+  return getDb().prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`).get(id) as unknown as TaskRow | undefined;
+}
+
+export function getTask(id: number): Task | undefined {
+  const row = getTaskRow(id);
+  return row ? rowToTask(row) : undefined;
+}
+
 export function loadTasks(listId: number): Task[] {
   const rows = getDb()
     .prepare(
-      `SELECT id, text, done, parentId, priority, listId, status, createdAt FROM tasks
+      `SELECT ${TASK_COLUMNS} FROM tasks
        WHERE listId = ?
        ORDER BY
          (SELECT priority FROM tasks p WHERE p.id = COALESCE(tasks.parentId, tasks.id)) DESC,
@@ -213,12 +234,44 @@ export function loadTasks(listId: number): Task[] {
   return rows.map(rowToTask);
 }
 
-export function addTask(listId: number, text: string, parentId: number | null = null): Task {
+export function loadSubTasks(parentId: number): Task[] {
+  const rows = getDb()
+    .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE parentId = ? ORDER BY id`)
+    .all(parentId) as unknown as TaskRow[];
+  return rows.map(rowToTask);
+}
+
+export interface NewTaskDetails {
+  description?: string;
+  // Column to create the task in; defaults to Backlog. Creating it in Done also checks it off.
+  status?: TaskStatus;
+}
+
+export function addTask(listId: number, text: string, parentId: number | null = null, details: NewTaskDetails = {}): Task {
   const createdAt = new Date().toISOString();
+  const description = details.description?.trim() ?? "";
+  const status = details.status ?? "backlog";
+  const done = status === "done";
   const info = getDb()
-    .prepare("INSERT INTO tasks (text, done, createdAt, parentId, listId) VALUES (?, 0, ?, ?, ?)")
-    .run(text, createdAt, parentId, listId);
-  return { id: Number(info.lastInsertRowid), text, done: false, parentId, priority: false, listId, status: null, createdAt };
+    .prepare(
+      "INSERT INTO tasks (text, description, done, createdAt, parentId, listId, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run(text, description, done ? 1 : 0, createdAt, parentId, listId, status);
+  // A parent can't stay done with an open sub-item.
+  if (parentId !== null && !done) {
+    reopenParent(parentId);
+  }
+  return {
+    id: Number(info.lastInsertRowid),
+    text,
+    description,
+    done,
+    parentId,
+    priority: false,
+    listId,
+    status,
+    createdAt,
+  };
 }
 
 export function loadLists(): List[] {
@@ -280,9 +333,7 @@ export function getDefaultListId(): number {
 }
 
 export function removeTask(id: number): RemoveResult {
-  const row = getDb()
-    .prepare("SELECT id, text, done, parentId, priority, listId, status, createdAt FROM tasks WHERE id = ?")
-    .get(id) as unknown as TaskRow | undefined;
+  const row = getTaskRow(id);
 
   if (!row) {
     return { status: "not-found" };
@@ -307,10 +358,10 @@ function reopenParent(parentId: number): void {
   getDb().prepare("UPDATE tasks SET status = 'todo' WHERE id = ? AND status = 'done'").run(parentId);
 }
 
+// The checkbox and the Done column are the same fact: checking a task moves it to Done, and
+// unchecking a done task moves it back to To-do.
 export function toggleTask(id: number): ToggleResult {
-  const row = getDb()
-    .prepare("SELECT id, text, done, parentId, priority, listId, status, createdAt FROM tasks WHERE id = ?")
-    .get(id) as unknown as TaskRow | undefined;
+  const row = getTaskRow(id);
 
   if (!row) {
     return { status: "not-found" };
@@ -327,33 +378,23 @@ export function toggleTask(id: number): ToggleResult {
     }
   }
 
+  const current = rowToTask(row).status;
+  const nextStatus: TaskStatus = nextDone ? "done" : current === "done" ? "todo" : current;
   getDb()
-    .prepare("UPDATE tasks SET done = ? WHERE id = ?")
-    .run(nextDone ? 1 : 0, id);
+    .prepare("UPDATE tasks SET done = ?, status = ? WHERE id = ?")
+    .run(nextDone ? 1 : 0, nextStatus, id);
 
   if (!nextDone && row.parentId !== null) {
     reopenParent(row.parentId);
   }
 
-  // Tasks on the board keep their column in step with the checkbox.
-  if (row.status !== null) {
-    if (nextDone) {
-      getDb().prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(id);
-    } else if (row.status === "done") {
-      getDb().prepare("UPDATE tasks SET status = 'todo' WHERE id = ?").run(id);
-    }
-  }
-
-  const updated = getDb()
-    .prepare("SELECT id, text, done, parentId, priority, listId, status, createdAt FROM tasks WHERE id = ?")
-    .get(id) as unknown as TaskRow;
-  return { status: "ok", task: rowToTask(updated) };
+  return { status: "ok", task: rowToTask(getTaskRow(id)!) };
 }
 
-export function updateTask(id: number, text: string): UpdateResult {
-  const row = getDb()
-    .prepare("SELECT id, text, done, parentId, priority, listId, status, createdAt FROM tasks WHERE id = ?")
-    .get(id) as unknown as TaskRow | undefined;
+// Changes a task's title and, when given, its description. An empty title is refused; an empty
+// description clears it.
+export function updateTask(id: number, text: string, description?: string): UpdateResult {
+  const row = getTaskRow(id);
 
   if (!row) {
     return { status: "not-found" };
@@ -361,12 +402,13 @@ export function updateTask(id: number, text: string): UpdateResult {
 
   const trimmed = text.trim();
   if (trimmed.length === 0) {
-    return { status: "blocked", reason: "Task text cannot be empty." };
+    return { status: "blocked", reason: "Task title cannot be empty." };
   }
 
-  getDb().prepare("UPDATE tasks SET text = ? WHERE id = ?").run(trimmed, id);
+  const nextDescription = description === undefined ? (row.description ?? "") : description.trim();
+  getDb().prepare("UPDATE tasks SET text = ?, description = ? WHERE id = ?").run(trimmed, nextDescription, id);
 
-  return { status: "ok", task: { ...rowToTask(row), text: trimmed } };
+  return { status: "ok", task: { ...rowToTask(row), text: trimmed, description: nextDescription } };
 }
 
 // Counts all tasks flat, ignoring parentId (main items and sub-items count equally).
@@ -385,9 +427,7 @@ export function hasSubItems(id: number): boolean {
 }
 
 export function setPriority(id: number, priority: boolean): UpdateResult {
-  const row = getDb()
-    .prepare("SELECT id, text, done, parentId, priority, listId, status, createdAt FROM tasks WHERE id = ?")
-    .get(id) as unknown as TaskRow | undefined;
+  const row = getTaskRow(id);
 
   if (!row) {
     return { status: "not-found" };
@@ -403,28 +443,20 @@ export function setPriority(id: number, priority: boolean): UpdateResult {
       .run(priority ? 1 : 0, id);
   }
 
-  const updated = getDb()
-    .prepare("SELECT id, text, done, parentId, priority, listId, status, createdAt FROM tasks WHERE id = ?")
-    .get(id) as unknown as TaskRow;
-  return { status: "ok", task: rowToTask(updated) };
+  return { status: "ok", task: rowToTask(getTaskRow(id)!) };
 }
 
-// Every task that has a status, across all lists, in creation order.
+// Every task across all lists, in creation order. Sub-items are included so cards can show their
+// checklist; `groupByStatus` keeps them out of the columns.
 export function loadBoardTasks(): Task[] {
-  const rows = getDb()
-    .prepare(
-      "SELECT id, text, done, parentId, priority, listId, status, createdAt FROM tasks WHERE status IS NOT NULL ORDER BY id",
-    )
-    .all() as unknown as TaskRow[];
+  const rows = getDb().prepare(`SELECT ${TASK_COLUMNS} FROM tasks ORDER BY id`).all() as unknown as TaskRow[];
   return rows.map(rowToTask);
 }
 
-// Sets a task's board status; null takes it off the board. The "done" column and the done
-// checkbox are the same fact, so moving into or out of it also completes or reopens the task.
-export function setStatus(id: number, status: TaskStatus | null): UpdateResult {
-  const row = getDb()
-    .prepare("SELECT id, text, done, parentId, priority, listId, status, createdAt FROM tasks WHERE id = ?")
-    .get(id) as unknown as TaskRow | undefined;
+// Moves a task to a board column. The "done" column and the done checkbox are the same fact, so
+// moving into or out of it also completes or reopens the task.
+export function setStatus(id: number, status: TaskStatus): UpdateResult {
+  const row = getTaskRow(id);
 
   if (!row) {
     return { status: "not-found" };
@@ -439,29 +471,12 @@ export function setStatus(id: number, status: TaskStatus | null): UpdateResult {
     }
   }
 
-  const done = status === "done" ? 1 : status === null ? row.done : 0;
+  const done = status === "done" ? 1 : 0;
   getDb().prepare("UPDATE tasks SET status = ?, done = ? WHERE id = ?").run(status, done, id);
 
   if (!done && row.done && row.parentId !== null) {
     reopenParent(row.parentId);
   }
 
-  const updated = getDb()
-    .prepare("SELECT id, text, done, parentId, priority, listId, status, createdAt FROM tasks WHERE id = ?")
-    .get(id) as unknown as TaskRow;
-  return { status: "ok", task: rowToTask(updated) };
-}
-
-// Puts a task on the board in the column matching its checkbox; tasks already on it stay put.
-export function moveToBoard(id: number): UpdateResult {
-  const row = getDb().prepare("SELECT done, status FROM tasks WHERE id = ?").get(id) as unknown as
-    | { done: number; status: string | null }
-    | undefined;
-  if (!row) {
-    return { status: "not-found" };
-  }
-  if (row.status !== null) {
-    return setStatus(id, TASK_STATUSES.find((status) => status === row.status) ?? "backlog");
-  }
-  return setStatus(id, row.done ? "done" : "backlog");
+  return { status: "ok", task: rowToTask(getTaskRow(id)!) };
 }

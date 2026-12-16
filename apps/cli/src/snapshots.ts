@@ -1,3 +1,4 @@
+import { defaultStatus } from "./board.js";
 import { getDb, loadLists, loadTasks, type Task } from "./store.js";
 import type { Settings, SnapshotRetention } from "./settings.js";
 
@@ -144,7 +145,9 @@ export function loadSnapshotDetail(id: number): SnapshotDetail | undefined {
       parentId: row.parentSnapshotTaskId,
       priority: !!row.priority,
       listId: row.snapshotListId,
-      status: null,
+      // Snapshots predate descriptions and statuses, and only keep the checkbox.
+      description: "",
+      status: defaultStatus(!!row.done),
       createdAt: row.createdAt,
     }));
 

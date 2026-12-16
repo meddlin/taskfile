@@ -17,6 +17,11 @@ Ports are never hardcoded: set `PORT` to choose one, otherwise a free port is pi
 `docker-compose.yml` run it locally with `/data` bind-mounted from `./taskfile-data` (or `TASKFILE_DATA_DIR`) so tasks persist on the host; the host port comes from `TASKFILE_PORT` or Docker picks a free one.
 8080 is only the container's internal port; `listen-message.mjs` makes the startup log print the host URL instead (compose passes `TASKFILE_PORT` in as `TASKFILE_PUBLISHED_PORT`).
 
+The web app's home page (`apps/web/src/routes/index.tsx`) is the board: `?list=` filters it to one
+list and `?task=` opens a card's detail drawer (`src/components/task-drawer.tsx`), where the title
+and description save on blur or Ctrl/Cmd+Enter. The per-list checklist view is `/lists`; `/board`
+redirects to `/` for old links.
+
 The web app's `/settings` page (`apps/web/src/routes/settings.tsx`) sets the color scheme and page
 background and lets you move the database (`changeDataLocation` in `src/server/db.ts` copies it to a new file) and shows where it lives. Both preferences are per-browser (`localStorage`, applied
 before first paint by inline init scripts: `src/lib/theme.ts`, `src/lib/background.ts`). Backgrounds are
@@ -47,21 +52,28 @@ ignored `dist/` directory. The CLI stores runtime data outside the repository at
 `~/.taskfile/tasks.db`; do not commit local databases or generated output.
 
 Running `taskfile` with no subcommand launches an interactive TUI (falls back to `--help` output if
-stdin isn't a TTY). The TUI lives in `src/tui/` (`index.tsx` entry, `App.tsx` state/keybindings,
+stdin isn't a TTY). It opens on the board page. The TUI lives in `src/tui/` (`index.tsx` entry, `App.tsx` state/keybindings,
 `TaskList.tsx` and `AddTaskInput.tsx` presentational components) and is built with Ink/React — this
 is why the project is `"type": "module"` with `NodeNext` module resolution (Ink v4+ is ESM-only) and
 why relative imports need explicit `.js` extensions. TUI code calls `store.ts` functions directly
 rather than the `commands/*.ts` wrappers, since those `console.log`/`console.error`, which would
-corrupt Ink's full-screen render. Keybindings: arrows/`j`/`k` to navigate, `space`/`enter` to toggle
-done, `a` to add, `d`/`x` to delete (asks `y`/`n` to confirm), `q`/`Esc` to quit.
+corrupt Ink's full-screen render. List-page keybindings: arrows/`j`/`k` to navigate, `space`/`enter` to toggle
+done, `a` to add, `e` to edit, `t` to cycle the column, `d`/`x` to delete (asks `y`/`n` to confirm), `q`/`Esc` to quit.
 
-Tasks can be put on a Kanban-style status board (`src/board.ts` holds the statuses `backlog`, `todo`,
-`in-progress`, `done` and their parsing/grouping helpers). A task's `status` is nullable (null = not
-on the board); the `done` column and the done checkbox are kept in sync by `store.ts`
-(`setStatus`, `moveToBoard`, `toggleTask`). CLI: `taskfile status <id> <status|none>` and
-`taskfile board`. TUI: `m` sends the selected todo to the board, `t` cycles its status, and the
-"Board" sidebar page (`BoardPage.tsx`, all lists combined) uses `[`/`]` to pick a column, `,`/`.` to
-move a card, and `r` to take it off the board.
+The app is a personal work tracker built around a Kanban board, and the board is the default view.
+Every task has a title (the `text` column, kept for compatibility), a `description` and a `status`:
+one of `backlog`, `todo`, `in-progress`, `done` (`src/board.ts` holds them and their parsing,
+grouping and stepping helpers; `apps/web/src/server/board.ts` is a copy, keep them in sync). The status
+is never null: both stores' `ensureSchema` files any task without one by its checkbox on every open,
+which also covers tasks written by older builds sharing the file. The `done` column and the done
+checkbox are kept in sync by `setStatus` and `toggleTask`. Board cards are top-level tasks only;
+sub-items appear as a checklist on their parent's card (`groupByStatus`, `subTaskProgress`).
+CLI: `add <title> [-d text]`, `show <id>`, `edit <id> [--title] [--description]`,
+`status <id> <status>`, `board`. TUI board page (`BoardPage.tsx`, first in the sidebar): `[`/`]` pick a column,
+`,`/`.` move a card, `a` adds a card to the selected column, `p` filters to one list, `d` deletes,
+`enter` opens the card detail (description, sub-items: `space` toggles, `s` adds, `x` deletes) and `e`
+edits. The edit form (`EditTaskModal.tsx`) has a multi-line description field (`MultilineInput.tsx`,
+pure editing logic in `textEditing.ts`): Enter adds a line break there, Tab changes field, Ctrl+S saves.
 
 The Settings page can set a background image (PNG path, `src/tui/backgroundImage.ts`). `tui/index.tsx`
 probes the terminal for the kitty graphics protocol before rendering; if supported, the image is

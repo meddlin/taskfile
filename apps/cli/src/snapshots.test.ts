@@ -18,7 +18,6 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     width: 120,
     height: 40,
     progressAnimation: true,
-    lastActiveListId: null,
     dailySnapshotsEnabled: true,
     dailySnapshotRetention: "12-months",
     ...overrides,

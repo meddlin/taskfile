@@ -30,7 +30,6 @@ export interface Settings {
   width: number;
   height: number;
   progressAnimation: boolean;
-  lastActiveListId: number | null;
   dailySnapshotsEnabled: boolean;
   dailySnapshotRetention: SnapshotRetention;
   background: BackgroundColor;
@@ -41,7 +40,6 @@ const DEFAULT_SETTINGS: Settings = {
   width: 120,
   height: 40,
   progressAnimation: true,
-  lastActiveListId: null,
   dailySnapshotsEnabled: true,
   dailySnapshotRetention: "12-months",
   background: "default",
@@ -85,7 +83,6 @@ export function loadSettings(): Settings {
       height: typeof parsed.height === "number" ? clamp(parsed.height, HEIGHT_RANGE) : DEFAULT_SETTINGS.height,
       progressAnimation:
         typeof parsed.progressAnimation === "boolean" ? parsed.progressAnimation : DEFAULT_SETTINGS.progressAnimation,
-      lastActiveListId: typeof parsed.lastActiveListId === "number" ? parsed.lastActiveListId : DEFAULT_SETTINGS.lastActiveListId,
       dailySnapshotsEnabled:
         typeof parsed.dailySnapshotsEnabled === "boolean"
           ? parsed.dailySnapshotsEnabled
@@ -110,7 +107,6 @@ export function saveSettings(update: Partial<Settings>): Settings {
     width: update.width !== undefined ? clamp(update.width, WIDTH_RANGE) : current.width,
     height: update.height !== undefined ? clamp(update.height, HEIGHT_RANGE) : current.height,
     progressAnimation: update.progressAnimation !== undefined ? update.progressAnimation : current.progressAnimation,
-    lastActiveListId: update.lastActiveListId !== undefined ? update.lastActiveListId : current.lastActiveListId,
     dailySnapshotsEnabled:
       update.dailySnapshotsEnabled !== undefined ? update.dailySnapshotsEnabled : current.dailySnapshotsEnabled,
     dailySnapshotRetention:
