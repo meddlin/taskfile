@@ -68,14 +68,28 @@ one of `backlog`, `todo`, `in-progress`, `done` (`src/board.ts` holds them and t
 grouping and stepping helpers; `apps/web/src/server/board.ts` is a copy, keep them in sync). The status
 is never null: both stores' `ensureSchema` files any task without one by its checkbox on every open,
 which also covers tasks written by older builds sharing the file. The `done` column and the done
-checkbox are kept in sync by `setStatus` and `toggleTask`. Board cards are top-level tasks only;
-sub-items appear as a checklist on their parent's card (`groupByStatus`, `subTaskProgress`).
+checkbox are kept in sync by `setStatus` and `toggleTask`. Board cards are top-level tasks and typed
+cards (below); plain sub-items appear as a checklist on their parent's card (`groupByStatus`,
+`subTaskProgress`, via `isCard`/`isChecklistItemOf` in `hierarchy.ts`).
 CLI: `add <title> [-d text]`, `show <id>`, `edit <id> [--title] [--description]`,
 `status <id> <status>`, `board`. TUI board page (`BoardPage.tsx`, first in the sidebar): `[`/`]` pick a column,
-`,`/`.` move a card, `a` adds a card to the selected column, `p` filters to one list, `d` deletes,
+`,`/`.` move a card, `a` opens the new-card form for the selected column, `p` filters to one list, `d` deletes,
 `enter` opens the card detail (description, sub-items: `space` toggles, `s` adds, `x` deletes) and `e`
 edits. The edit form (`EditTaskModal.tsx`) has a multi-line description field (`MultilineInput.tsx`,
 pure editing logic in `textEditing.ts`): Enter adds a line break there, Tab changes field, Ctrl+S saves.
+
+Cards can be typed as an epic, story or issue (`tasks.type`, null for plain tasks; types and
+helpers in `hierarchy.ts`, mirrored in `apps/cli/src` and `apps/web/src/server`). The hierarchy
+reuses `parentId`: a story may sit under an epic and an issue under a story, and typed children are
+cards of their own rather than checklist items. The sub-item rules apply at every level (no
+completing or deleting a parent with open children; reopening a child reopens its ancestors), and
+any card, typed or not, can have a checklist. Typed cards are created with `addCard` (in both
+stores): pick the type, optionally a parent, and the card lands in the selected column, in the
+parent's list. Web: the type picker and parent select in the board's add box ("task" makes a plain
+task, as before). TUI: `a` opens `NewCardModal.tsx` (Tab/↑/↓ between fields, ←/→ to change type,
+parent or list); with an epic selected it starts as a story under it, with a story selected as an
+issue under it, otherwise as a plain task. The card detail lists an epic's stories or a story's
+issues. The plain `list`/`board` commands label cards but can't create them.
 
 The Settings page can set a background image (PNG path, `src/tui/backgroundImage.ts`). `tui/index.tsx`
 probes the terminal for the kitty graphics protocol before rendering; if supported, the image is

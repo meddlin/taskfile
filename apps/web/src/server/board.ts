@@ -1,3 +1,4 @@
+import { isCard, isChecklistItemOf } from "./hierarchy";
 import type { List, Task } from "./store";
 
 // Every task sits in exactly one of these columns; the board is the primary view of the work.
@@ -40,18 +41,20 @@ export function addTargetList(lists: Pick<List, "id">[], filter: number | undefi
   return lists[0]!.id;
 }
 
-// Board cards are top-level tasks; sub-items show up as a checklist on their parent's card.
+// Board cards are top-level tasks and typed cards (epics, stories, issues); plain sub-items show up
+// as a checklist on their parent's card.
 export function groupByStatus(tasks: Task[]): Record<TaskStatus, Task[]> {
   const columns: Record<TaskStatus, Task[]> = { backlog: [], todo: [], "in-progress": [], done: [] };
   for (const task of tasks) {
-    if (task.parentId === null) columns[task.status].push(task);
+    if (isCard(task)) columns[task.status].push(task);
   }
   return columns;
 }
 
-// Done/total count of a task's sub-items, for the "1/3" badge on its card.
+// Done/total count of a card's checklist items, for the "1/3" badge on its card. A story's issues
+// are cards of their own, so they don't count here.
 export function subTaskProgress(tasks: Task[], parentId: number): { done: number; total: number } {
-  const subTasks = tasks.filter((task) => task.parentId === parentId);
+  const subTasks = tasks.filter((task) => isChecklistItemOf(task, parentId));
   return { done: subTasks.filter((task) => task.done).length, total: subTasks.length };
 }
 

@@ -1,7 +1,9 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { Box, Text, useApp, useInput } from "ink";
 import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus, subTaskProgress, type TaskStatus } from "../board.js";
+import { isChecklistItemOf, labelTask } from "../hierarchy.js";
 import {
+  addCard,
   addTask,
   computeProgress,
   hasSubItems,
@@ -16,6 +18,7 @@ import {
 } from "../store.js";
 import { AddTaskInput } from "./AddTaskInput.js";
 import { EDIT_HINT, EditTaskModal, cycleEditFocus, type EditFocus } from "./EditTaskModal.js";
+import { CARD_KINDS, NewCardModal, newCardFields, parentTypeOf, type CardKind, type NewCardField } from "./NewCardModal.js";
 import { theme } from "./theme.js";
 
 // "board" shows the columns; "detail" shows one card's title, description and sub-items.
@@ -26,6 +29,23 @@ const BOARD_HINT =
 const DETAIL_HINT =
   "e edit · , . move card · ↑/k ↓/j sub-item · space toggle sub-item · s add sub-item · x delete sub-item · d delete task · esc back";
 const INPUT_HINT = "enter save · esc cancel";
+const NEW_CARD_HINT = "←/→ change · Tab/↓ next field · ↑ previous · enter create · esc cancel";
+
+// The new-card form ("add" mode): a plain task or an epic, story or issue, with its parent and,
+// without one, its list.
+interface CardDraft {
+  kind: CardKind;
+  title: string;
+  parentId: number | null;
+  listId: number;
+  focus: NewCardField;
+}
+
+// Steps through `options` (wrapping) from the current value.
+function cycle<T>(options: readonly T[], current: T, delta: 1 | -1): T {
+  const index = options.indexOf(current);
+  return options[(index + delta + options.length) % options.length]!;
+}
 const CONFIRM_HINT = "y/enter confirm delete · n/esc cancel";
 
 export function cardLabel(task: Task, tasks: Task[]): string {
@@ -33,7 +53,7 @@ export function cardLabel(task: Task, tasks: Task[]): string {
   const priority = task.priority ? "★ " : "";
   const description = task.description.length > 0 ? " ☰" : "";
   const checklist = total > 0 ? ` [${done}/${total}]` : "";
-  return `#${task.id} ${priority}${task.text}${description}${checklist}`;
+  return `#${task.id} ${priority}${labelTask(task)}${description}${checklist}`;
 }
 
 export function BoardPage({
@@ -69,6 +89,7 @@ export function BoardPage({
   const [editDescription, setEditDescription] = useState("");
   const [editPriority, setEditPriority] = useState(false);
   const [editFocus, setEditFocus] = useState<EditFocus>("input");
+  const [draft, setDraft] = useState<CardDraft | undefined>(undefined);
 
   // A filtered list that was deleted falls back to showing everything.
   const activeFilter = listFilter !== null && lists.some((list) => list.id === listFilter) ? listFilter : null;
@@ -78,7 +99,11 @@ export function BoardPage({
   const selectedRow = Math.min(row, Math.max(columnCards.length - 1, 0));
   const selected = columnCards[selectedRow];
   const open = openId === null ? undefined : tasks.find((task) => task.id === openId);
-  const subTasks = open ? tasks.filter((task) => task.parentId === open.id) : [];
+  // The open card's checklist (plain sub-items); its typed children (an epic's stories, a story's
+  // issues) are cards of their own, listed separately.
+  const subTasks = open ? tasks.filter((task) => isChecklistItemOf(task, open.id)) : [];
+  const childCards = open ? tasks.filter((task) => task.parentId === open.id && task.type !== null) : [];
+  const openParent = open?.parentId != null && open.type !== null ? tasks.find((task) => task.id === open.parentId) : undefined;
   const selectedSubRow = Math.min(subRow, Math.max(subTasks.length - 1, 0));
   const listName = (id: number): string => lists.find((list) => list.id === id)?.name ?? "?";
 
@@ -92,7 +117,7 @@ export function BoardPage({
     const hints: Record<Mode, string> = {
       board: BOARD_HINT,
       detail: DETAIL_HINT,
-      add: INPUT_HINT,
+      add: NEW_CARD_HINT,
       "add-subtask": INPUT_HINT,
       edit: EDIT_HINT,
       "confirm-delete": CONFIRM_HINT,
@@ -167,8 +192,88 @@ export function BoardPage({
     setMode(returnMode);
   }
 
+  // Opens the new-card form. With an epic selected it starts as a story under that epic, with a
+  // story selected as an issue under that story; otherwise as a plain task.
+  function openNewCard(): void {
+    const kind: CardKind = selected?.type === "epic" ? "story" : selected?.type === "story" ? "issue" : "task";
+    setDraft({
+      kind,
+      title: "",
+      parentId: kind === "task" ? null : selected!.id,
+      listId: activeFilter ?? lists[0]!.id,
+      focus: "type",
+    });
+    setMode("add");
+  }
+
+  // Parents a new card can pick: the epics or stories in view, so the new card stays in view too.
+  function parentOptions(kind: CardKind): Task[] {
+    const parentType = parentTypeOf(kind);
+    return parentType === null ? [] : shown.filter((task) => task.type === parentType);
+  }
+
+  function createCard(current: CardDraft): void {
+    const status = TASK_STATUSES[column]!;
+    let id: number;
+    if (current.kind === "task") {
+      const title = current.title.trim();
+      if (title.length === 0) {
+        setMessage("Task title cannot be empty.");
+        return;
+      }
+      id = addTask(current.listId, title, null, { status }).id;
+    } else {
+      const result = addCard({ text: current.title, type: current.kind, parentId: current.parentId, listId: current.listId, status });
+      if (result.status !== "ok") {
+        setMessage(result.status === "blocked" ? result.reason : "That parent no longer exists.");
+        return;
+      }
+      id = result.task.id;
+    }
+    follow(reload(), id, status);
+    setDraft(undefined);
+    setMode("board");
+  }
+
+  function handleDraftInput(current: CardDraft, input: string, key: Parameters<Parameters<typeof useInput>[0]>[1]): void {
+    if (key.escape) {
+      setDraft(undefined);
+      setMode("board");
+      return;
+    }
+
+    const fields = newCardFields({ kind: current.kind, parentId: current.parentId, canPickList: activeFilter === null && lists.length > 1 });
+    const step = key.tab ? (key.shift ? -1 : 1) : key.downArrow ? 1 : key.upArrow ? -1 : 0;
+    if (step !== 0) {
+      setDraft({ ...current, focus: cycle(fields, current.focus, step) });
+      return;
+    }
+
+    // The title field's own TextInput handles typing and Enter (onSubmit).
+    if (current.focus === "title") return;
+
+    const delta = key.rightArrow || input === " " ? 1 : key.leftArrow ? -1 : 0;
+    if (current.focus === "type" && delta !== 0) {
+      const kind = cycle(CARD_KINDS, current.kind, delta);
+      // A parent chosen for another type no longer fits.
+      const keepParent = parentOptions(kind).some((task) => task.id === current.parentId);
+      setDraft({ ...current, kind, parentId: keepParent ? current.parentId : null });
+    } else if (current.focus === "parent" && delta !== 0) {
+      const options = [null, ...parentOptions(current.kind).map((task) => task.id)];
+      setDraft({ ...current, parentId: cycle(options, current.parentId, delta) });
+    } else if (current.focus === "list" && delta !== 0) {
+      setDraft({ ...current, listId: cycle(lists.map((list) => list.id), current.listId, delta) });
+    } else if (key.return) {
+      if (current.focus === "type") setDraft({ ...current, focus: "title" });
+      else if (current.focus === "cancel") {
+        setDraft(undefined);
+        setMode("board");
+      } else createCard(current);
+    }
+  }
+
   function askDelete(task: Task, from: "board" | "detail"): void {
-    if (task.parentId === null && hasSubItems(task.id)) {
+    if (hasSubItems(task.id)) {
       setMessage("Delete all sub-items first.");
       return;
     }
@@ -194,8 +299,14 @@ export function BoardPage({
     (input, key) => {
       setMessage(undefined);
 
-      if (mode === "add" || mode === "add-subtask") {
-        if (key.escape) setMode(mode === "add" ? "board" : "detail");
+      if (mode === "add") {
+        if (draft) handleDraftInput(draft, input, key);
+        else setMode("board");
+        return;
+      }
+
+      if (mode === "add-subtask") {
+        if (key.escape) setMode("detail");
         return;
       }
 
@@ -278,7 +389,7 @@ export function BoardPage({
       } else if (input === "p") {
         cycleFilter();
       } else if (input === "a") {
-        setMode("add");
+        openNewCard();
       } else if (selected && (input === "," || input === ".")) {
         changeStatus(selected, stepStatus(selected.status, input === "." ? 1 : -1, false));
       } else if (selected && key.return) {
@@ -297,8 +408,8 @@ export function BoardPage({
   if (!visible) return <></>;
 
   const pendingDelete = tasks.find((task) => task.id === pendingDeleteId);
-  const addListId = activeFilter ?? lists[0]?.id;
   const addStatus = TASK_STATUSES[column]!;
+  const draftParent = draft?.parentId == null ? undefined : tasks.find((task) => task.id === draft.parentId);
 
   if (mode === "edit") {
     return (
@@ -325,7 +436,9 @@ export function BoardPage({
             {open.priority ? <Text color={theme.accent}> ★</Text> : null}
           </Text>
           <Text dimColor>
+            {open.type ? `${open.type} · ` : ""}
             {STATUS_LABELS[open.status]} · list: {listName(open.listId)}
+            {openParent ? ` · under #${openParent.id} ${labelTask(openParent)}` : ""}
           </Text>
           <Box marginTop={1}>
             {open.description.length > 0 ? (
@@ -334,6 +447,18 @@ export function BoardPage({
               <Text dimColor>No description. Press e to add one.</Text>
             )}
           </Box>
+          {childCards.length > 0 && (
+            <Box marginTop={1} flexDirection="column">
+              <Text bold>
+                {open.type === "epic" ? "Stories" : "Issues"} ({childCards.filter((task) => task.done).length}/{childCards.length})
+              </Text>
+              {childCards.map((task) => (
+                <Text key={task.id} dimColor={task.done} strikethrough={task.done}>
+                  {`#${task.id} ${labelTask(task)} [${STATUS_LABELS[task.status]}]`}
+                </Text>
+              ))}
+            </Box>
+          )}
           <Box marginTop={1} flexDirection="column">
             <Text bold>
               Sub-items ({subTasks.filter((task) => task.done).length}/{subTasks.length})
@@ -371,14 +496,17 @@ export function BoardPage({
         </>
       )}
       {mode === "confirm-delete" && pendingDelete && <Text>Delete "{pendingDelete.text}"? (y/n)</Text>}
-      {mode === "add" && addListId !== undefined && (
-        <AddTaskInput
-          label={`New task in ${STATUS_LABELS[addStatus]} (${listName(addListId)}): `}
-          onSubmit={(text) => {
-            const task = addTask(addListId, text, null, { status: addStatus });
-            follow(reload(), task.id, addStatus);
-            setMode("board");
-          }}
+      {mode === "add" && draft && (
+        <NewCardModal
+          focus={draft.focus}
+          kind={draft.kind}
+          title={draft.title}
+          onTitleChange={(title) => setDraft({ ...draft, title })}
+          onSubmit={() => createCard(draft)}
+          parent={draftParent}
+          listName={listName(draftParent?.listId ?? draft.listId)}
+          fields={newCardFields({ kind: draft.kind, parentId: draft.parentId, canPickList: activeFilter === null && lists.length > 1 })}
+          columnLabel={STATUS_LABELS[addStatus]}
         />
       )}
       {mode === "add-subtask" && open && (
@@ -387,7 +515,7 @@ export function BoardPage({
           onSubmit={(text) => {
             addTask(open.listId, text, open.id);
             const next = reload();
-            setSubRow(next.filter((task) => task.parentId === open.id).length - 1);
+            setSubRow(next.filter((task) => isChecklistItemOf(task, open.id)).length - 1);
             setMode("detail");
           }}
         />

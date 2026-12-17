@@ -2,6 +2,7 @@ import { startTransition, useEffect, useOptimistic, useRef, useState, type FormE
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { PageNav } from "~/components/PageNav";
 import { TaskDrawer } from "~/components/task-drawer";
+import { TypeBadge } from "~/components/type-badge";
 import { playCardDrop } from "~/lib/sound";
 import { cn } from "~/lib/utils";
 import {
@@ -13,7 +14,8 @@ import {
   subTaskProgress,
   type TaskStatus,
 } from "~/server/board";
-import { addTask, getStatusBoard, setTaskStatus, type ActionResult } from "~/server/functions";
+import { addCard, addTask, getStatusBoard, setTaskStatus, type ActionResult } from "~/server/functions";
+import { PARENT_TYPE, TASK_TYPES, isCard, isChecklistItemOf, type TaskType } from "~/server/hierarchy";
 import type { Task } from "~/server/store";
 
 // ?list= filters the board to one list; ?task= opens that card's detail drawer (so it can be linked).
@@ -69,6 +71,11 @@ function BoardPage() {
   const [text, setText] = useState("");
   // The list new cards go into while the board shows every list (kept between cards).
   const [pickedListId, setPickedListId] = useState<number | undefined>(undefined);
+  // What kind of card the add box makes: a plain task, or an epic, story or issue. Stories and
+  // issues can be put under an epic or story; the card then joins its parent's list. Both are kept
+  // between cards, so several issues can be added under one story in a row.
+  const [cardType, setCardType] = useState<TaskType | "task">("task");
+  const [cardParentId, setCardParentId] = useState<number | null>(null);
   const addInput = useRef<HTMLInputElement>(null);
   // Drag and drop: the card being dragged and the column it is currently over.
   const [dragId, setDragId] = useState<number | null>(null);
@@ -82,10 +89,21 @@ function BoardPage() {
   const column = columns[TASK_STATUSES[col]!];
   const cursor = Math.min(row, Math.max(column.length - 1, 0));
   const current = column[cursor];
-  const openTask = search.task === undefined ? undefined : tasks.find((t) => t.id === search.task && t.parentId === null);
+  const openTask = search.task === undefined ? undefined : tasks.find((t) => t.id === search.task && isCard(t));
   const addListId = addTargetList(lists, listFilter, pickedListId);
   const addStatus = TASK_STATUSES[col]!;
-  const cardCount = shown.filter((t) => t.parentId === null).length;
+  const cardCount = shown.filter(isCard).length;
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const parentType = cardType === "task" ? null : PARENT_TYPE[cardType];
+  // Parents come from the lists in view, so a new child card doesn't vanish behind the filter.
+  const parentOptions = parentType === null ? [] : shown.filter((t) => t.type === parentType);
+  const addParent = parentOptions.find((t) => t.id === cardParentId);
+
+  function pickType(type: TaskType | "task") {
+    setCardType(type);
+    // A parent chosen for another type no longer fits.
+    if (type === "task" || byId.get(cardParentId ?? -1)?.type !== PARENT_TYPE[type]) setCardParentId(null);
+  }
 
   function setSearch(update: (prev: BoardSearch) => BoardSearch) {
     void navigate({ search: update });
@@ -132,7 +150,12 @@ function BoardPage() {
     // text back if it was refused.
     const title = text;
     setText("");
-    const result = await addTask({ data: { listId: addListId, text: title, status: addStatus } });
+    const result =
+      cardType === "task"
+        ? await addTask({ data: { listId: addListId, text: title, status: addStatus } })
+        : await addCard({
+            data: { text: title, type: cardType, parentId: addParent?.id ?? null, listId: addListId, status: addStatus },
+          });
     setError(result.error ?? null);
     if (result.error) {
       setText((current) => current || title);
@@ -228,20 +251,59 @@ function BoardPage() {
         ))}
       </nav>
 
-      <form onSubmit={onAdd} className="flex items-center gap-2 border-y border-border py-2">
+      <form onSubmit={onAdd} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-border py-2">
         <span aria-hidden className="text-accent">
           &gt;
         </span>
+        <fieldset className="flex gap-1">
+          <legend className="sr-only">Card type</legend>
+          {(["task", ...TASK_TYPES] as const).map((type) => (
+            <label
+              key={type}
+              className={cn(
+                "cursor-pointer px-1 transition-colors duration-150 has-[:focus-visible]:outline-1 has-[:focus-visible]:outline-accent has-[:focus-visible]:outline-dashed",
+                cardType === type ? "bg-highlight text-accent" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <input
+                type="radio"
+                name="card-type"
+                value={type}
+                checked={cardType === type}
+                onChange={() => pickType(type)}
+                className="sr-only"
+              />
+              {cardType === type ? `[${type}]` : ` ${type} `}
+            </label>
+          ))}
+        </fieldset>
         <input
           ref={addInput}
-          aria-label="New task"
-          placeholder={`add to ${STATUS_LABELS[addStatus].toLowerCase()} in ${listName(addListId)}…`}
+          aria-label={cardType === "task" ? "New task" : `New ${cardType}`}
+          placeholder={`add ${cardType === "task" ? "" : `${cardType} `}to ${STATUS_LABELS[addStatus].toLowerCase()} in ${listName(addParent?.listId ?? addListId)}…`}
           autoComplete="off"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          className="min-w-0 flex-1 bg-transparent caret-accent outline-none placeholder:text-muted-foreground"
+          className="min-w-48 flex-1 bg-transparent caret-accent outline-none placeholder:text-muted-foreground"
         />
-        {listFilter === undefined && lists.length > 1 && (
+        {parentType !== null && (
+          <select
+            aria-label={`Parent ${parentType}`}
+            value={addParent?.id ?? ""}
+            onChange={(e) => setCardParentId(e.target.value === "" ? null : Number(e.target.value))}
+            className="max-w-48 cursor-pointer truncate bg-transparent text-muted-foreground outline-none transition-colors duration-150 hover:text-accent"
+          >
+            <option value="" className="bg-background text-foreground">
+              no {parentType}
+            </option>
+            {parentOptions.map((p) => (
+              <option key={p.id} value={p.id} className="bg-background text-foreground">
+                under #{p.id} {p.text}
+              </option>
+            ))}
+          </select>
+        )}
+        {listFilter === undefined && lists.length > 1 && !addParent && (
           <select
             aria-label="List for new tasks"
             value={addListId}
@@ -305,6 +367,7 @@ function BoardPage() {
               {columns[status].map((task, r) => {
                 const isSelected = c === col && r === cursor;
                 const checklist = subTaskProgress(tasks, task.id);
+                const parent = task.type !== null && task.parentId !== null ? byId.get(task.parentId) : undefined;
                 return (
                   <li
                     key={task.id}
@@ -342,8 +405,14 @@ function BoardPage() {
                         &gt;
                       </span>
                       {task.priority && <span className="text-accent">★ </span>}
+                      {task.type && <TypeBadge type={task.type} />}
                       {task.text}
                     </button>
+                    {parent && (
+                      <span className="truncate pl-4 text-muted-foreground" title={parent.text}>
+                        ↳ {parent.type ?? "in"} {parent.text}
+                      </span>
+                    )}
                     <span className="flex items-center justify-between gap-2 pl-4 text-muted-foreground">
                       <span className="flex min-w-0 gap-2">
                         <span className="truncate">{listName(task.listId)}</span>
@@ -405,7 +474,7 @@ function BoardPage() {
         <TaskDrawer
           key={openTask.id}
           task={openTask}
-          subTasks={tasks.filter((t) => t.parentId === openTask.id)}
+          subTasks={tasks.filter((t) => isChecklistItemOf(t, openTask.id))}
           listName={listName(openTask.listId)}
           onClose={closeDrawer}
         />

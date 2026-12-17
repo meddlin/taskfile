@@ -7,7 +7,9 @@ import { render } from "ink-testing-library";
 import { App } from "./App.js";
 import type { Page } from "./Sidebar.js";
 import {
+  addCard,
   addTask,
+  loadBoardTasks,
   createList,
   getDefaultListId,
   getTask,
@@ -1029,7 +1031,9 @@ describe("App", () => {
       await delay();
       stdin.write("a");
       await delay();
-      expect(lastFrame()).toContain("New task in To-do (Todos):");
+      expect(lastFrame()).toContain("New card in To-do (list: Todos)");
+      stdin.write("\t"); // Type (plain task) -> Title
+      await delay();
       stdin.write("Plan sprint");
       await delay();
       stdin.write("\r");
@@ -1210,6 +1214,109 @@ describe("App", () => {
 
         expect(getTask(1)).toBeUndefined();
         expect(lastFrame()).toContain("To-do (0)");
+
+        unmount();
+      });
+    });
+
+    // Cards are created with a type (plain task, epic, story or issue) in the new-card form.
+    describe("new card", () => {
+      it("a opens the form; the type is picked with ←/→ and the card lands in the selected column", async () => {
+        const { stdin, lastFrame, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("]"); // select To-do
+        await delay();
+        stdin.write("a");
+        await delay();
+        expect(lastFrame()).toContain("New card in To-do");
+
+        stdin.write("\x1B[C"); // Right: task -> epic
+        await delay();
+        stdin.write("\r"); // Enter on the type row moves to the title
+        await delay();
+        stdin.write("Launch v2");
+        await delay();
+        stdin.write("\r");
+        await delay();
+
+        expect(loadBoardTasks()).toMatchObject([{ text: "Launch v2", type: "epic", status: "todo", parentId: null }]);
+        expect(lastFrame()).not.toContain("New card in");
+        expect(lastFrame()).toContain("#1 EPIC Launch v2");
+
+        unmount();
+      });
+
+      it("makes a plain task by default, like the old add box", async () => {
+        const { stdin, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("a");
+        await delay();
+        stdin.write("\t"); // Type -> Title
+        await delay();
+        stdin.write("Buy milk");
+        await delay();
+        stdin.write("\r");
+        await delay();
+
+        expect(loadBoardTasks()).toMatchObject([{ text: "Buy milk", type: null, status: "backlog" }]);
+
+        unmount();
+      });
+
+      it("with an epic selected, starts as a story under it, which shows as its own card and in the epic's detail", async () => {
+        addCard({ text: "Launch v2", type: "epic", parentId: null, listId: getDefaultListId(), status: "backlog" });
+
+        const { stdin, lastFrame, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("a");
+        await delay();
+        expect(lastFrame()).toContain("‹ #1 Launch v2 ›");
+
+        stdin.write("\t"); // Type -> Title
+        await delay();
+        stdin.write("Signup flow");
+        await delay();
+        stdin.write("\r");
+        await delay();
+
+        expect(loadBoardTasks()[1]).toMatchObject({ text: "Signup flow", type: "story", parentId: 1, status: "backlog" });
+        // A story is a card in its column, not a checklist item on the epic's card.
+        expect(lastFrame()).toContain("Backlog (2)");
+        expect(lastFrame()).toContain("#2 STORY Signup");
+
+        stdin.write("k"); // back to the epic
+        await delay();
+        stdin.write("\r"); // open it
+        await delay();
+        expect(lastFrame()).toContain("Stories (0/1)");
+        expect(lastFrame()).toContain("Sub-items (0/0)");
+
+        unmount();
+      });
+
+      it("keeps keys typed into the title out of the board and nav, and esc cancels", async () => {
+        const { stdin, lastFrame, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("a");
+        await delay();
+        stdin.write("\t"); // Type -> Title
+        await delay();
+        stdin.write("q"); // would quit the board
+        await delay();
+        stdin.write("h"); // would open snapshots
+        await delay();
+        expect(lastFrame()).toContain("New card in Backlog");
+        expect(lastFrame()).not.toContain("Snapshots");
+
+        stdin.write("\x1B"); // Esc
+        await delay();
+
+        expect(lastFrame()).not.toContain("New card in");
+        expect(loadBoardTasks()).toEqual([]);
 
         unmount();
       });

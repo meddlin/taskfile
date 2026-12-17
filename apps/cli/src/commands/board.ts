@@ -1,4 +1,5 @@
 import { STATUS_LABELS, TASK_STATUSES, groupByStatus, subTaskProgress } from "../board.js";
+import { labelTask } from "../hierarchy.js";
 import { loadBoardTasks } from "../store.js";
 
 export function showBoard(): void {
@@ -15,7 +16,7 @@ export function showBoard(): void {
     console.log(`${STATUS_LABELS[status].toUpperCase()} (${columns[status].length})`);
     for (const task of columns[status]) {
       const { done, total } = subTaskProgress(tasks, task.id);
-      console.log(`  #${task.id} ${task.text}${total > 0 ? ` [${done}/${total}]` : ""}`);
+      console.log(`  #${task.id} ${labelTask(task)}${total > 0 ? ` [${done}/${total}]` : ""}`);
     }
   });
 }

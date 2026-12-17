@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { isTaskStatus, type TaskStatus } from "./board";
 import type { DataLocation } from "./data-location";
-import type { List, Task } from "./store";
+import type { List, NewCard, Task } from "./store";
 
 // Handlers import the store lazily so node:sqlite never reaches the client bundle.
 async function store() {
@@ -87,6 +87,11 @@ export const getStatusBoard = createServerFn({ method: "GET" }).handler(async ()
   const s = await store();
   return { lists: s.loadLists(), tasks: s.loadBoardTasks() };
 });
+
+// Epics, stories and issues; plain tasks use addTask. The store checks the type, parent and column.
+export const addCard = createServerFn({ method: "POST" })
+  .validator((data: NewCard) => data)
+  .handler(async ({ data }): Promise<ActionResult> => toResult((await store()).addCard(data)));
 
 export const setTaskStatus = createServerFn({ method: "POST" })
   .validator((data: { id: number; status: TaskStatus }) => {

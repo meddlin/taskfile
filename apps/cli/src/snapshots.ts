@@ -145,9 +145,10 @@ export function loadSnapshotDetail(id: number): SnapshotDetail | undefined {
       parentId: row.parentSnapshotTaskId,
       priority: !!row.priority,
       listId: row.snapshotListId,
-      // Snapshots predate descriptions and statuses, and only keep the checkbox.
+      // Snapshots predate descriptions, statuses and card types, and only keep the checkbox.
       description: "",
       status: defaultStatus(!!row.done),
+      type: null,
       createdAt: row.createdAt,
     }));
 

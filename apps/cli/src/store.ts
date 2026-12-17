@@ -2,7 +2,8 @@ import { DatabaseSync } from "node:sqlite";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { defaultStatus, TASK_STATUSES, type TaskStatus } from "./board.js";
+import { defaultStatus, isTaskStatus, TASK_STATUSES, type TaskStatus } from "./board.js";
+import { PARENT_TYPE, isTaskType, sortTaskTree, type TaskType } from "./hierarchy.js";
 
 export interface Task {
   id: number;
@@ -14,7 +15,19 @@ export interface Task {
   priority: boolean;
   listId: number;
   status: TaskStatus;
+  // Epic, story or issue for typed cards; null for plain tasks.
+  type: TaskType | null;
   createdAt: string;
+}
+
+export interface NewCard {
+  text: string;
+  type: TaskType;
+  // An epic for a story, a story for an issue; null for none. The card joins its parent's list.
+  parentId: number | null;
+  // Used when there is no parent.
+  listId: number;
+  status: TaskStatus;
 }
 
 interface TaskRow {
@@ -26,6 +39,7 @@ interface TaskRow {
   priority: number;
   listId: number;
   status: string | null;
+  type: string | null;
   createdAt: string;
 }
 
@@ -61,7 +75,7 @@ export type ListUpdateResult =
   | { status: "not-found" }
   | { status: "blocked"; reason: string };
 
-const TASK_COLUMNS = "id, text, description, done, parentId, priority, listId, status, createdAt";
+const TASK_COLUMNS = "id, text, description, done, parentId, priority, listId, status, type, createdAt";
 
 let db: DatabaseSync | undefined;
 let dbPath: string | undefined;
@@ -84,6 +98,7 @@ function rowToTask(row: TaskRow): Task {
     priority: !!row.priority,
     listId: row.listId,
     status: TASK_STATUSES.find((status) => status === row.status) ?? defaultStatus(!!row.done),
+    type: isTaskType(row.type) ? row.type : null,
     createdAt: row.createdAt,
   };
 }
@@ -111,7 +126,8 @@ function ensureSchema(database: DatabaseSync): void {
       priority INTEGER NOT NULL DEFAULT 0,
       listId INTEGER REFERENCES lists(id),
       status TEXT,
-      description TEXT NOT NULL DEFAULT ''
+      description TEXT NOT NULL DEFAULT '',
+      type TEXT
     )
   `);
 
@@ -163,6 +179,10 @@ function ensureSchema(database: DatabaseSync): void {
   }
   if (!hasColumn("description")) {
     database.exec("ALTER TABLE tasks ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+  }
+  // Card types (epic, story, issue); null for plain tasks.
+  if (!hasColumn("type")) {
+    database.exec("ALTER TABLE tasks ADD COLUMN type TEXT");
   }
 
   // Every task lives on the board. Tasks from before that (or written by an older build sharing
@@ -218,20 +238,10 @@ export function getTask(id: number): Task | undefined {
   return row ? rowToTask(row) : undefined;
 }
 
+// Priority first, each task followed by its children (an epic, its stories, each story's issues).
 export function loadTasks(listId: number): Task[] {
-  const rows = getDb()
-    .prepare(
-      `SELECT ${TASK_COLUMNS} FROM tasks
-       WHERE listId = ?
-       ORDER BY
-         (SELECT priority FROM tasks p WHERE p.id = COALESCE(tasks.parentId, tasks.id)) DESC,
-         COALESCE(parentId, id),
-         parentId IS NOT NULL,
-         priority DESC,
-         id`,
-    )
-    .all(listId) as unknown as TaskRow[];
-  return rows.map(rowToTask);
+  const rows = getDb().prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE listId = ? ORDER BY id`).all(listId) as unknown as TaskRow[];
+  return sortTaskTree(rows.map(rowToTask));
 }
 
 export function loadSubTasks(parentId: number): Task[] {
@@ -270,6 +280,7 @@ export function addTask(listId: number, text: string, parentId: number | null = 
     priority: false,
     listId,
     status,
+    type: null,
     createdAt,
   };
 }
@@ -339,23 +350,32 @@ export function removeTask(id: number): RemoveResult {
     return { status: "not-found" };
   }
 
-  if (row.parentId === null) {
-    const { count } = getDb()
-      .prepare("SELECT COUNT(*) AS count FROM tasks WHERE parentId = ?")
-      .get(id) as unknown as { count: number };
-    if (count > 0) {
-      return { status: "blocked", reason: "Delete all sub-items first." };
-    }
+  if (hasSubItems(id)) {
+    return { status: "blocked", reason: "Delete all sub-items first." };
   }
 
   getDb().prepare("DELETE FROM tasks WHERE id = ?").run(id);
   return { status: "ok", task: rowToTask(row) };
 }
 
-// Reopening a sub-item invalidates a completed parent, on the board as well as the checkbox.
+// Reopening a sub-item invalidates a completed parent, on the board as well as the checkbox, and
+// so on up the chain (an issue reopens its story, which reopens its epic).
 function reopenParent(parentId: number): void {
-  getDb().prepare("UPDATE tasks SET done = 0 WHERE id = ? AND done = 1").run(parentId);
-  getDb().prepare("UPDATE tasks SET status = 'todo' WHERE id = ? AND status = 'done'").run(parentId);
+  const seen = new Set<number>();
+  let id: number | null = parentId;
+  while (id !== null && !seen.has(id)) {
+    seen.add(id);
+    getDb().prepare("UPDATE tasks SET done = 0 WHERE id = ? AND done = 1").run(id);
+    getDb().prepare("UPDATE tasks SET status = 'todo' WHERE id = ? AND status = 'done'").run(id);
+    id = getTaskRow(id)?.parentId ?? null;
+  }
+}
+
+function hasOpenSubItems(id: number): boolean {
+  const { count } = getDb()
+    .prepare("SELECT COUNT(*) AS count FROM tasks WHERE parentId = ? AND done = 0")
+    .get(id) as unknown as { count: number };
+  return count > 0;
 }
 
 // The checkbox and the Done column are the same fact: checking a task moves it to Done, and
@@ -369,13 +389,8 @@ export function toggleTask(id: number): ToggleResult {
 
   const nextDone = !row.done;
 
-  if (nextDone && row.parentId === null) {
-    const { count } = getDb()
-      .prepare("SELECT COUNT(*) AS count FROM tasks WHERE parentId = ? AND done = 0")
-      .get(id) as unknown as { count: number };
-    if (count > 0) {
-      return { status: "blocked", reason: "Complete all sub-items before completing this item." };
-    }
+  if (nextDone && hasOpenSubItems(id)) {
+    return { status: "blocked", reason: "Complete all sub-items before completing this item." };
   }
 
   const current = rowToTask(row).status;
@@ -462,13 +477,8 @@ export function setStatus(id: number, status: TaskStatus): UpdateResult {
     return { status: "not-found" };
   }
 
-  if (status === "done" && row.parentId === null) {
-    const { count } = getDb()
-      .prepare("SELECT COUNT(*) AS count FROM tasks WHERE parentId = ? AND done = 0")
-      .get(id) as unknown as { count: number };
-    if (count > 0) {
-      return { status: "blocked", reason: "Complete all sub-items before completing this item." };
-    }
+  if (status === "done" && hasOpenSubItems(id)) {
+    return { status: "blocked", reason: "Complete all sub-items before completing this item." };
   }
 
   const done = status === "done" ? 1 : 0;
@@ -479,4 +489,55 @@ export function setStatus(id: number, status: TaskStatus): UpdateResult {
   }
 
   return { status: "ok", task: rowToTask(getTaskRow(id)!) };
+}
+
+// Creates a typed card on the board, with the same rules as the web app's addCard: a story may
+// sit under an epic and an issue under a story; the card lives in its parent's list, and a
+// completed parent (and its own parent) is reopened since it now has open work.
+export function addCard(card: NewCard): UpdateResult {
+  const trimmed = card.text.trim();
+  if (trimmed.length === 0) {
+    return { status: "blocked", reason: "Card title cannot be empty." };
+  }
+  if (!isTaskType(card.type)) {
+    return { status: "blocked", reason: "Card type must be epic, story or issue." };
+  }
+  if (!isTaskStatus(card.status)) {
+    return { status: "blocked", reason: "Unknown board column." };
+  }
+
+  let listId = card.listId;
+  if (card.parentId !== null) {
+    const parent = getTaskRow(card.parentId);
+    if (!parent) {
+      return { status: "not-found" };
+    }
+    const parentType = PARENT_TYPE[card.type];
+    if (parentType === null) {
+      return { status: "blocked", reason: "Epics sit at the top and cannot have a parent." };
+    }
+    if (parent.type !== parentType) {
+      return { status: "blocked", reason: card.type === "story" ? "A story can only sit under an epic." : "An issue can only sit under a story." };
+    }
+    listId = parent.listId;
+  } else if (!getDb().prepare("SELECT id FROM lists WHERE id = ?").get(listId)) {
+    return { status: "not-found" };
+  }
+
+  const done = card.status === "done" ? 1 : 0;
+  const info = getDb()
+    .prepare("INSERT INTO tasks (text, done, createdAt, parentId, listId, status, type) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(trimmed, done, new Date().toISOString(), card.parentId, listId, card.status, card.type);
+  if (card.parentId !== null && !done) {
+    reopenParent(card.parentId);
+  }
+  return { status: "ok", task: rowToTask(getTaskRow(Number(info.lastInsertRowid))!) };
+}
+
+// Epics and stories in every list: the parents a new card can pick from.
+export function loadCardParents(): Task[] {
+  const rows = getDb()
+    .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE type IN ('epic', 'story') ORDER BY id`)
+    .all() as unknown as TaskRow[];
+  return rows.map(rowToTask);
 }

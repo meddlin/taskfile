@@ -1,8 +1,10 @@
 import { startTransition, useEffect, useOptimistic, useRef, useState, type FormEvent } from "react";
 import { Link, createFileRoute, useRouter } from "@tanstack/react-router";
 import { PageNav } from "~/components/PageNav";
+import { TypeBadge } from "~/components/type-badge";
 import { cn } from "~/lib/utils";
 import { STATUS_LABELS, stepStatus } from "~/server/board";
+import { isCard, taskDepths } from "~/server/hierarchy";
 import {
   addSubTask,
   addTask,
@@ -170,7 +172,7 @@ function TasksPage() {
           // Like the TUI: a sub-item row adds a sibling under the same parent.
           if (current) {
             setSubTaskText("");
-            setSubTaskParentId(current.parentId ?? current.id);
+            setSubTaskParentId(isCard(current) ? current.id : current.parentId);
           }
           break;
         case "t":
@@ -197,6 +199,7 @@ function TasksPage() {
   });
 
   const done = tasks.filter((t) => t.done).length;
+  const depths = taskDepths(tasks);
 
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-5 px-4 py-6 sm:px-8 sm:py-10">
@@ -281,6 +284,7 @@ function TasksPage() {
         <ul className="flex flex-col">
           {tasks.map((task, i) => {
             const isSelected = i === cursor;
+            const depth = depths.get(task.id) ?? 0;
             return (
               <li key={task.id}>
                 <div
@@ -288,7 +292,8 @@ function TasksPage() {
                   className={cn(
                     "animate-row-in flex items-center gap-2 px-1 py-1 transition-colors duration-100",
                     isSelected && "bg-highlight",
-                    task.parentId !== null && "pl-7",
+                    depth === 1 && "pl-7",
+                    depth >= 2 && "pl-13",
                   )}
                 >
                   <span aria-hidden className={cn("w-3 text-accent", !isSelected && "invisible")}>
@@ -318,7 +323,8 @@ function TasksPage() {
                         ★{" "}
                       </span>
                     )}
-                    {task.parentId === null ? (
+                    {task.type && <TypeBadge type={task.type} />}
+                    {isCard(task) ? (
                       <Link
                         to="/"
                         search={{ task: task.id }}
@@ -336,7 +342,7 @@ function TasksPage() {
                       </span>
                     )}
                   </span>
-                  {task.parentId === null && (
+                  {isCard(task) && (
                     <button
                       type="button"
                       aria-label={`Add sub-task to "${task.text}"`}
@@ -350,7 +356,7 @@ function TasksPage() {
                       [s]
                     </button>
                   )}
-                  {task.parentId === null && (
+                  {isCard(task) && (
                     <button
                       type="button"
                       aria-label={`Status of "${task.text}": ${STATUS_LABELS[task.status]}. Cycle status`}
