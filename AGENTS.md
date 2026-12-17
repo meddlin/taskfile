@@ -26,7 +26,9 @@ The web app's `/settings` page (`apps/web/src/routes/settings.tsx`) sets the col
 background and lets you move the database (`changeDataLocation` in `src/server/db.ts` copies it to a new file) and shows where it lives. Both preferences are per-browser (`localStorage`, applied
 before first paint by inline init scripts: `src/lib/theme.ts`, `src/lib/background.ts`). Backgrounds are
 CSS in `src/styles.css`, keyed by `html[data-background]` and reused as `.backdrop-*` for the previews;
-add one by extending `BACKGROUND_OPTIONS` and adding a light and dark rule there. The database path
+add one by extending `BACKGROUND_OPTIONS` and adding a light and dark rule there. The board plays a soft
+click when a card lands in another column (`src/lib/sound.ts`, synthesised with Web Audio, no audio files);
+the Settings page's sound switch turns it off, also per-browser in `localStorage`. The database path
 comes from `src/server/data-location.ts` (`TASKFILE_DB` or the default).
 
 The desktop app (`apps/desktop`, see `docs/desktop.md`) runs the web app's production server inside

@@ -2,6 +2,7 @@ import { startTransition, useEffect, useOptimistic, useRef, useState, type FormE
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { PageNav } from "~/components/PageNav";
 import { TaskDrawer } from "~/components/task-drawer";
+import { playCardDrop } from "~/lib/sound";
 import { cn } from "~/lib/utils";
 import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus, subTaskProgress, type TaskStatus } from "~/server/board";
 import { addTask, getStatusBoard, setTaskStatus, type ActionResult } from "~/server/functions";
@@ -98,6 +99,7 @@ function BoardPage() {
     // Follow the card to its new column, landing where it sorts (columns are in creation order).
     setCol(TASK_STATUSES.indexOf(status));
     setRow(columns[status].filter((t) => t.id < task.id).length);
+    playCardDrop();
     startTransition(async () => {
       change({ id: task.id, status });
       const result: ActionResult = await setTaskStatus({ data: { id: task.id, status } });
