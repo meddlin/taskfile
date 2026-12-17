@@ -4,7 +4,15 @@ import { PageNav } from "~/components/PageNav";
 import { TaskDrawer } from "~/components/task-drawer";
 import { playCardDrop } from "~/lib/sound";
 import { cn } from "~/lib/utils";
-import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus, subTaskProgress, type TaskStatus } from "~/server/board";
+import {
+  STATUS_LABELS,
+  TASK_STATUSES,
+  addTargetList,
+  groupByStatus,
+  stepStatus,
+  subTaskProgress,
+  type TaskStatus,
+} from "~/server/board";
 import { addTask, getStatusBoard, setTaskStatus, type ActionResult } from "~/server/functions";
 import type { Task } from "~/server/store";
 
@@ -59,6 +67,8 @@ function BoardPage() {
   const [col, setCol] = useState(0);
   const [row, setRow] = useState(0);
   const [text, setText] = useState("");
+  // The list new cards go into while the board shows every list (kept between cards).
+  const [pickedListId, setPickedListId] = useState<number | undefined>(undefined);
   const addInput = useRef<HTMLInputElement>(null);
   // Drag and drop: the card being dragged and the column it is currently over.
   const [dragId, setDragId] = useState<number | null>(null);
@@ -73,7 +83,7 @@ function BoardPage() {
   const cursor = Math.min(row, Math.max(column.length - 1, 0));
   const current = column[cursor];
   const openTask = search.task === undefined ? undefined : tasks.find((t) => t.id === search.task && t.parentId === null);
-  const addListId = listFilter ?? lists[0]!.id;
+  const addListId = addTargetList(lists, listFilter, pickedListId);
   const addStatus = TASK_STATUSES[col]!;
   const cardCount = shown.filter((t) => t.parentId === null).length;
 
@@ -106,6 +116,14 @@ function BoardPage() {
       setError(result.error ?? null);
       await router.invalidate();
     });
+  }
+
+  // A column's add button: point the add box at that column and put the cursor in it. This is the
+  // way to reach an empty column with the mouse, since hovering a card is what selects a column.
+  function addTo(status: TaskStatus) {
+    setCol(TASK_STATUSES.indexOf(status));
+    setRow(0);
+    addInput.current?.focus();
   }
 
   async function onAdd(e: FormEvent) {
@@ -223,6 +241,20 @@ function BoardPage() {
           onChange={(e) => setText(e.target.value)}
           className="min-w-0 flex-1 bg-transparent caret-accent outline-none placeholder:text-muted-foreground"
         />
+        {listFilter === undefined && lists.length > 1 && (
+          <select
+            aria-label="List for new tasks"
+            value={addListId}
+            onChange={(e) => setPickedListId(Number(e.target.value))}
+            className="max-w-40 cursor-pointer truncate bg-transparent text-muted-foreground outline-none transition-colors duration-150 hover:text-accent"
+          >
+            {lists.map((list) => (
+              <option key={list.id} value={list.id} className="bg-background text-foreground">
+                {list.name}
+              </option>
+            ))}
+          </select>
+        )}
         <kbd className="hidden text-muted-foreground sm:inline">{text.trim() ? "↵ add" : "a"}</kbd>
       </form>
 
@@ -353,6 +385,14 @@ function BoardPage() {
                 );
               })}
             </ul>
+            <button
+              type="button"
+              aria-label={`Add a task to ${STATUS_LABELS[status]}`}
+              onClick={() => addTo(status)}
+              className="cursor-pointer self-start px-1 text-muted-foreground transition-colors duration-150 hover:text-accent"
+            >
+              [+] add card
+            </button>
           </section>
         ))}
       </div>
