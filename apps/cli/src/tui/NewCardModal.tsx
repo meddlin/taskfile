@@ -1,20 +1,38 @@
 import type { ReactElement, ReactNode } from "react";
 import { Box, Text } from "ink";
 import TextInput from "ink-text-input";
-import { TASK_TYPES, type TaskType } from "../hierarchy.js";
-import type { List, Task } from "../store.js";
+import { PARENT_TYPE, TASK_TYPES, type TaskType } from "../hierarchy.js";
+import type { Task } from "../store.js";
 import { theme } from "./theme.js";
+
+// A plain task, or one of the typed cards.
+export type CardKind = TaskType | "task";
+
+export const CARD_KINDS: readonly CardKind[] = ["task", ...TASK_TYPES];
 
 export type NewCardField = "type" | "title" | "parent" | "list" | "create" | "cancel";
 
-// The fields Tab visits, in order. The list only matters for a card without a parent (one with a
-// parent joins its parent's list), and epics never have a parent.
-export function newCardFields({ type, parentId, listCount }: { type: TaskType; parentId: number | null; listCount: number }): NewCardField[] {
+export function parentTypeOf(kind: CardKind): TaskType | null {
+  return kind === "task" ? null : PARENT_TYPE[kind];
+}
+
+// The fields Tab visits, in order. Only stories and issues have a parent. The list is a choice
+// only when the board shows every list and there's more than one, and only without a parent (a
+// card with a parent joins its parent's list).
+export function newCardFields({
+  kind,
+  parentId,
+  canPickList,
+}: {
+  kind: CardKind;
+  parentId: number | null;
+  canPickList: boolean;
+}): NewCardField[] {
   return [
     "type",
     "title",
-    ...(type === "epic" ? [] : (["parent"] as const)),
-    ...(parentId === null && listCount > 1 ? (["list"] as const) : []),
+    ...(parentTypeOf(kind) === null ? [] : (["parent"] as const)),
+    ...(parentId === null && canPickList ? (["list"] as const) : []),
     "create",
     "cancel",
   ];
@@ -32,39 +50,40 @@ function Row({ label, focused, children }: { label: string; focused: boolean; ch
 
 export function NewCardModal({
   focus,
-  type,
+  kind,
   title,
   onTitleChange,
   onSubmit,
   parent,
-  parentType,
   listName,
   fields,
   columnLabel,
 }: {
   focus: NewCardField;
-  type: TaskType;
+  kind: CardKind;
   title: string;
   onTitleChange: (text: string) => void;
   onSubmit: () => void;
   parent: Task | undefined;
-  parentType: TaskType | null;
-  listName: List["name"];
+  listName: string;
   fields: NewCardField[];
   columnLabel: string;
 }): ReactElement {
+  const parentType = parentTypeOf(kind);
   return (
     <Box borderStyle="round" borderColor={theme.accent} flexDirection="column" paddingX={1}>
-      <Text bold>New card in {columnLabel}</Text>
+      <Text bold>
+        New card in {columnLabel} ({parent ? `list: ${listName}, from its parent` : `list: ${listName}`})
+      </Text>
       <Row label="Type" focused={focus === "type"}>
-        {TASK_TYPES.map((candidate) => (
-          <Text key={candidate} inverse={candidate === type} color={candidate === type ? theme.accent : undefined}>
+        {CARD_KINDS.map((candidate) => (
+          <Text key={candidate} inverse={candidate === kind} color={candidate === kind ? theme.accent : undefined}>
             {` ${candidate} `}
           </Text>
         ))}
       </Row>
       <Row label="Title" focused={focus === "title"}>
-        <TextInput value={title} onChange={onTitleChange} onSubmit={onSubmit} focus={focus === "title"} placeholder={`${type} title`} />
+        <TextInput value={title} onChange={onTitleChange} onSubmit={onSubmit} focus={focus === "title"} placeholder={`${kind} title`} />
       </Row>
       {fields.includes("parent") && parentType !== null && (
         <Row label="Parent" focused={focus === "parent"}>

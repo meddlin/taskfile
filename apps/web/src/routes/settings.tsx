@@ -3,6 +3,7 @@ import { DataLocationForm } from "~/components/data-location-form";
 import { BackgroundPicker } from "~/components/background-picker";
 import { PageNav } from "~/components/PageNav";
 import { Section } from "~/components/settings-section";
+import { SoundToggle } from "~/components/sound-toggle";
 import { ThemeToggle } from "~/components/theme-toggle";
 import { UpdatesSection } from "~/components/updates-section";
 import { formatBytes } from "~/lib/format";
@@ -41,6 +42,10 @@ function SettingsPage() {
         <BackgroundPicker />
       </Section>
 
+      <Section title="sound">
+        <SoundToggle />
+      </Section>
+
       <UpdatesSection />
 
       <Section title="data">
@@ -58,7 +63,7 @@ function SettingsPage() {
           mounted data folder (/data) land on your machine; the folder itself is set by TASKFILE_DATA_DIR when you start compose.
         </p>
         <p className="text-muted-foreground">
-          your color scheme and background are saved in this browser only, not in the database.
+          your color scheme, background and sound setting are saved in this browser only, not in the database.
         </p>
       </Section>
     </main>

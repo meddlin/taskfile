@@ -24,6 +24,16 @@ export function isTaskType(value: unknown): value is TaskType {
   return TASK_TYPES.some((type) => type === value);
 }
 
+// Board cards are top-level tasks plus every typed task (a story under an epic is still a card).
+// Untyped children are checklist items shown on their parent's card instead.
+export function isCard(task: Pick<Task, "parentId" | "type">): boolean {
+  return task.parentId === null || task.type !== null;
+}
+
+export function isChecklistItemOf(task: Pick<Task, "parentId" | "type">, parentId: number): boolean {
+  return task.parentId === parentId && task.type === null;
+}
+
 // Orders tasks so each one is followed by its children (depth first), siblings sorted priority
 // first, then oldest first. A task whose parent isn't in the set is treated as a top-level one.
 export function sortTaskTree(tasks: Task[]): Task[] {

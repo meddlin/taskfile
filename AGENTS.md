@@ -17,11 +17,18 @@ Ports are never hardcoded: set `PORT` to choose one, otherwise a free port is pi
 `docker-compose.yml` run it locally with `/data` bind-mounted from `./taskfile-data` (or `TASKFILE_DATA_DIR`) so tasks persist on the host; the host port comes from `TASKFILE_PORT` or Docker picks a free one.
 8080 is only the container's internal port; `listen-message.mjs` makes the startup log print the host URL instead (compose passes `TASKFILE_PORT` in as `TASKFILE_PUBLISHED_PORT`).
 
+The web app's home page (`apps/web/src/routes/index.tsx`) is the board: `?list=` filters it to one
+list and `?task=` opens a card's detail drawer (`src/components/task-drawer.tsx`), where the title
+and description save on blur or Ctrl/Cmd+Enter. The per-list checklist view is `/lists`; `/board`
+redirects to `/` for old links.
+
 The web app's `/settings` page (`apps/web/src/routes/settings.tsx`) sets the color scheme and page
 background and lets you move the database (`changeDataLocation` in `src/server/db.ts` copies it to a new file) and shows where it lives. Both preferences are per-browser (`localStorage`, applied
 before first paint by inline init scripts: `src/lib/theme.ts`, `src/lib/background.ts`). Backgrounds are
 CSS in `src/styles.css`, keyed by `html[data-background]` and reused as `.backdrop-*` for the previews;
-add one by extending `BACKGROUND_OPTIONS` and adding a light and dark rule there. The database path
+add one by extending `BACKGROUND_OPTIONS` and adding a light and dark rule there. The board plays a soft
+click when a card lands in another column (`src/lib/sound.ts`, synthesised with Web Audio, no audio files);
+the Settings page's sound switch turns it off, also per-browser in `localStorage`. The database path
 comes from `src/server/data-location.ts` (`TASKFILE_DB` or the default).
 
 The desktop app (`apps/desktop`, see `docs/desktop.md`) runs the web app's production server inside
@@ -47,31 +54,42 @@ ignored `dist/` directory. The CLI stores runtime data outside the repository at
 `~/.taskfile/tasks.db`; do not commit local databases or generated output.
 
 Running `taskfile` with no subcommand launches an interactive TUI (falls back to `--help` output if
-stdin isn't a TTY). The TUI lives in `src/tui/` (`index.tsx` entry, `App.tsx` state/keybindings,
+stdin isn't a TTY). It opens on the board page. The TUI lives in `src/tui/` (`index.tsx` entry, `App.tsx` state/keybindings,
 `TaskList.tsx` and `AddTaskInput.tsx` presentational components) and is built with Ink/React — this
 is why the project is `"type": "module"` with `NodeNext` module resolution (Ink v4+ is ESM-only) and
 why relative imports need explicit `.js` extensions. TUI code calls `store.ts` functions directly
 rather than the `commands/*.ts` wrappers, since those `console.log`/`console.error`, which would
-corrupt Ink's full-screen render. Keybindings: arrows/`j`/`k` to navigate, `space`/`enter` to toggle
-done, `a` to add, `d`/`x` to delete (asks `y`/`n` to confirm), `q`/`Esc` to quit.
+corrupt Ink's full-screen render. List-page keybindings: arrows/`j`/`k` to navigate, `space`/`enter` to toggle
+done, `a` to add, `e` to edit, `t` to cycle the column, `d`/`x` to delete (asks `y`/`n` to confirm), `q`/`Esc` to quit.
 
-Tasks can be put on a Kanban-style status board (`src/board.ts` holds the statuses `backlog`, `todo`,
-`in-progress`, `done` and their parsing/grouping helpers). A task's `status` is nullable (null = not
-on the board); the `done` column and the done checkbox are kept in sync by `store.ts`
-(`setStatus`, `moveToBoard`, `toggleTask`). CLI: `taskfile status <id> <status|none>` and
-`taskfile board`. TUI: `m` sends the selected todo to the board, `t` cycles its status, and the
-"Board" sidebar page (`BoardPage.tsx`, all lists combined) uses `[`/`]` to pick a column, `,`/`.` to
-move a card, `a` to create a card, and `r` to take it off the board.
+The app is a personal work tracker built around a Kanban board, and the board is the default view.
+Every task has a title (the `text` column, kept for compatibility), a `description` and a `status`:
+one of `backlog`, `todo`, `in-progress`, `done` (`src/board.ts` holds them and their parsing,
+grouping and stepping helpers; `apps/web/src/server/board.ts` is a copy, keep them in sync). The status
+is never null: both stores' `ensureSchema` files any task without one by its checkbox on every open,
+which also covers tasks written by older builds sharing the file. The `done` column and the done
+checkbox are kept in sync by `setStatus` and `toggleTask`. Board cards are top-level tasks and typed
+cards (below); plain sub-items appear as a checklist on their parent's card (`groupByStatus`,
+`subTaskProgress`, via `isCard`/`isChecklistItemOf` in `hierarchy.ts`).
+CLI: `add <title> [-d text]`, `show <id>`, `edit <id> [--title] [--description]`,
+`status <id> <status>`, `board`. TUI board page (`BoardPage.tsx`, first in the sidebar): `[`/`]` pick a column,
+`,`/`.` move a card, `a` opens the new-card form for the selected column, `p` filters to one list, `d` deletes,
+`enter` opens the card detail (description, sub-items: `space` toggles, `s` adds, `x` deletes) and `e`
+edits. The edit form (`EditTaskModal.tsx`) has a multi-line description field (`MultilineInput.tsx`,
+pure editing logic in `textEditing.ts`): Enter adds a line break there, Tab changes field, Ctrl+S saves.
 
-Board cards can be typed as an epic, story or issue (`tasks.type`, null for plain tasks; types and
+Cards can be typed as an epic, story or issue (`tasks.type`, null for plain tasks; types and
 helpers in `hierarchy.ts`, mirrored in `apps/cli/src` and `apps/web/src/server`). The hierarchy
-reuses `parentId`: a story may sit under an epic and an issue under a story, and the sub-item rules
-apply at every level (no completing or deleting a parent with open children; reopening a child
-reopens its ancestors). Typed cards are created on either board with `addCard` (in both stores):
-pick the type, optionally a parent, and the card lands in the selected column, in the parent's list.
-Web: the form above the columns. TUI: `a` opens `NewCardModal.tsx` (Tab/↑/↓ between fields, ←/→ to
-change type, parent or list); with an epic selected it starts as a story under it, with a story
-selected as an issue under it. The plain `list`/`board` commands label cards but can't create them.
+reuses `parentId`: a story may sit under an epic and an issue under a story, and typed children are
+cards of their own rather than checklist items. The sub-item rules apply at every level (no
+completing or deleting a parent with open children; reopening a child reopens its ancestors), and
+any card, typed or not, can have a checklist. Typed cards are created with `addCard` (in both
+stores): pick the type, optionally a parent, and the card lands in the selected column, in the
+parent's list. Web: the type picker and parent select in the board's add box ("task" makes a plain
+task, as before). TUI: `a` opens `NewCardModal.tsx` (Tab/↑/↓ between fields, ←/→ to change type,
+parent or list); with an epic selected it starts as a story under it, with a story selected as an
+issue under it, otherwise as a plain task. The card detail lists an epic's stories or a story's
+issues. The plain `list`/`board` commands label cards but can't create them.
 
 The Settings page can set a background image (PNG path, `src/tui/backgroundImage.ts`). `tui/index.tsx`
 probes the terminal for the kitty graphics protocol before rendering; if supported, the image is
@@ -83,6 +101,11 @@ Native installers (macOS `.pkg`, Debian `.deb`, Windows `.exe`) are built by `sc
 `.github/workflows/release-installers.yml` (manual-dispatch only for now; the tag trigger is
 commented out to save Actions minutes). Releases are currently built and uploaded by hand — see
 `docs/installers.md`.
+
+The code is also on a self-hosted GitLab (`meddlin/taskfile`), whose `.gitlab-ci.yml` mirrors the
+GitHub workflows: Linux Docker runner for build, tests, Opengrep and the `.deb`; the Mac shell runner
+only for macOS builds (desktop package, `.pkg`). Releases stay on GitHub. When you change a workflow
+in `.github/workflows`, make the same change in `.gitlab-ci.yml`; its header lists what isn't ported.
 
 ## Build, Test, and Development Commands
 

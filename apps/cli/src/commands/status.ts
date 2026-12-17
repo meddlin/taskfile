@@ -5,7 +5,7 @@ export function setItemStatus(id: number, statusInput: string): void {
   const status = parseStatus(statusInput);
 
   if (status === undefined) {
-    console.error(`Unknown status "${statusInput}". Use one of: ${TASK_STATUSES.join(", ")}, none.`);
+    console.error(`Unknown status "${statusInput}". Use one of: ${TASK_STATUSES.join(", ")}.`);
     process.exitCode = 1;
     return;
   }
@@ -24,9 +24,5 @@ export function setItemStatus(id: number, statusInput: string): void {
     return;
   }
 
-  if (status === null) {
-    console.log(`Removed task #${result.task.id} from the board: ${result.task.text}`);
-    return;
-  }
   console.log(`Moved task #${result.task.id} to ${STATUS_LABELS[status]}: ${result.task.text}`);
 }

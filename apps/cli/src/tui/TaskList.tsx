@@ -7,7 +7,16 @@ import type { Task } from "../store.js";
 const TWINKLE_FRAMES = ["yellow", "yellowBright", "white", "yellowBright"] as const;
 const TWINKLE_INTERVAL_MS = 400;
 
-export function TaskList({ tasks, selectedIndex }: { tasks: Task[]; selectedIndex: number }): ReactElement {
+export function TaskList({
+  tasks,
+  selectedIndex,
+  showStatus = true,
+}: {
+  tasks: Task[];
+  selectedIndex: number;
+  // Off for snapshots, which only record the checkbox.
+  showStatus?: boolean;
+}): ReactElement {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
@@ -35,7 +44,8 @@ export function TaskList({ tasks, selectedIndex }: { tasks: Task[]; selectedInde
             <Text inverse={selected} strikethrough={task.done}>
               {" " + label}
             </Text>
-            {task.status !== null && <Text dimColor>{` [${STATUS_LABELS[task.status]}]`}</Text>}
+            {showStatus && task.parentId === null && <Text dimColor>{` [${STATUS_LABELS[task.status]}]`}</Text>}
+            {task.description.length > 0 && <Text dimColor> ☰</Text>}
           </Box>
         );
       })}

@@ -3,7 +3,7 @@ import { sortTaskTree, taskDepths } from "./hierarchy";
 import type { Task } from "./store";
 
 function task(id: number, parentId: number | null = null, priority = false): Task {
-  return { id, text: `#${id}`, done: false, parentId, priority, listId: 1, status: null, type: null, createdAt: "" };
+  return { id, text: `#${id}`, description: "", done: false, parentId, priority, listId: 1, status: "backlog", type: null, createdAt: "" };
 }
 
 describe("sortTaskTree", () => {

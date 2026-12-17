@@ -44,7 +44,8 @@
     color: var(--background);
   }
   button,
-  input {
+  input,
+  textarea {
     font: inherit;
   }
   :focus-visible {
