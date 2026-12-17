@@ -19,12 +19,10 @@ import type { Task } from "~/server/store";
 export function TaskDrawer({
   task,
   subTasks,
-  listName,
   onClose,
 }: {
   task: Task;
   subTasks: Task[];
-  listName: string;
   onClose: () => void;
 }) {
   const router = useRouter();
@@ -99,9 +97,7 @@ export function TaskDrawer({
         className="animate-fade-in fixed inset-y-0 right-0 z-20 flex w-full max-w-xl flex-col gap-5 overflow-y-auto border-l border-border bg-background px-5 py-6 outline-none sm:px-8"
       >
         <header className="flex items-baseline justify-between gap-4 text-muted-foreground">
-          <span>
-            #{task.id} · {listName}
-          </span>
+          <span>#{task.id}</span>
           <button
             type="button"
             onClick={() => void close()}

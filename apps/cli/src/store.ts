@@ -13,7 +13,6 @@ export interface Task {
   done: boolean;
   parentId: number | null;
   priority: boolean;
-  listId: number;
   status: TaskStatus;
   // Epic, story or issue for typed cards; null for plain tasks.
   type: TaskType | null;
@@ -23,10 +22,8 @@ export interface Task {
 export interface NewCard {
   text: string;
   type: TaskType;
-  // An epic for a story, a story for an issue; null for none. The card joins its parent's list.
+  // An epic for a story, a story for an issue; null for none.
   parentId: number | null;
-  // Used when there is no parent.
-  listId: number;
   status: TaskStatus;
 }
 
@@ -37,19 +34,14 @@ interface TaskRow {
   done: number;
   parentId: number | null;
   priority: number;
-  listId: number;
   status: string | null;
   type: string | null;
   createdAt: string;
 }
 
+// Lists are no longer a feature: everything is worked from the board. The table stays so older
+// databases and builds keep working, and daily snapshots still group what they captured by list.
 export interface List {
-  id: number;
-  name: string;
-  createdAt: string;
-}
-
-interface ListRow {
   id: number;
   name: string;
   createdAt: string;
@@ -70,12 +62,7 @@ export type UpdateResult =
   | { status: "not-found" }
   | { status: "blocked"; reason: string };
 
-export type ListUpdateResult =
-  | { status: "ok"; list: List }
-  | { status: "not-found" }
-  | { status: "blocked"; reason: string };
-
-const TASK_COLUMNS = "id, text, description, done, parentId, priority, listId, status, type, createdAt";
+const TASK_COLUMNS = "id, text, description, done, parentId, priority, status, type, createdAt";
 
 let db: DatabaseSync | undefined;
 let dbPath: string | undefined;
@@ -96,15 +83,10 @@ function rowToTask(row: TaskRow): Task {
     done: !!row.done,
     parentId: row.parentId,
     priority: !!row.priority,
-    listId: row.listId,
     status: TASK_STATUSES.find((status) => status === row.status) ?? defaultStatus(!!row.done),
     type: isTaskType(row.type) ? row.type : null,
     createdAt: row.createdAt,
   };
-}
-
-function rowToList(row: ListRow): List {
-  return { id: row.id, name: row.name, createdAt: row.createdAt };
 }
 
 function ensureSchema(database: DatabaseSync): void {
@@ -238,7 +220,8 @@ export function getTask(id: number): Task | undefined {
   return row ? rowToTask(row) : undefined;
 }
 
-// Priority first, each task followed by its children (an epic, its stories, each story's issues).
+// One list's tasks, priority first, each followed by its children (an epic, its stories, each
+// story's issues). Only daily snapshots still read tasks list by list.
 export function loadTasks(listId: number): Task[] {
   const rows = getDb().prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE listId = ? ORDER BY id`).all(listId) as unknown as TaskRow[];
   return sortTaskTree(rows.map(rowToTask));
@@ -257,7 +240,23 @@ export interface NewTaskDetails {
   status?: TaskStatus;
 }
 
-export function addTask(listId: number, text: string, parentId: number | null = null, details: NewTaskDetails = {}): Task {
+export function loadLists(): List[] {
+  return getDb().prepare("SELECT id, name, createdAt FROM lists ORDER BY id").all() as unknown as List[];
+}
+
+// The list a new task is stored in: its parent's, so a family stays together, or else the first
+// list (ensureSchema guarantees one).
+function listIdFor(parentId: number | null): number {
+  if (parentId !== null) {
+    const parent = getDb().prepare("SELECT listId FROM tasks WHERE id = ?").get(parentId) as unknown as
+      | { listId: number | null }
+      | undefined;
+    if (parent?.listId != null) return parent.listId;
+  }
+  return loadLists()[0]!.id;
+}
+
+export function addTask(text: string, parentId: number | null = null, details: NewTaskDetails = {}): Task {
   const createdAt = new Date().toISOString();
   const description = details.description?.trim() ?? "";
   const status = details.status ?? "backlog";
@@ -266,7 +265,7 @@ export function addTask(listId: number, text: string, parentId: number | null = 
     .prepare(
       "INSERT INTO tasks (text, description, done, createdAt, parentId, listId, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
-    .run(text, description, done ? 1 : 0, createdAt, parentId, listId, status);
+    .run(text, description, done ? 1 : 0, createdAt, parentId, listIdFor(parentId), status);
   // A parent can't stay done with an open sub-item.
   if (parentId !== null && !done) {
     reopenParent(parentId);
@@ -278,69 +277,10 @@ export function addTask(listId: number, text: string, parentId: number | null = 
     done,
     parentId,
     priority: false,
-    listId,
     status,
     type: null,
     createdAt,
   };
-}
-
-export function loadLists(): List[] {
-  const rows = getDb().prepare("SELECT id, name, createdAt FROM lists ORDER BY id").all() as unknown as ListRow[];
-  return rows.map(rowToList);
-}
-
-export function createList(name: string): List {
-  const trimmed = name.trim();
-  const createdAt = new Date().toISOString();
-  const info = getDb().prepare("INSERT INTO lists (name, createdAt) VALUES (?, ?)").run(trimmed, createdAt);
-  return { id: Number(info.lastInsertRowid), name: trimmed, createdAt };
-}
-
-export function renameList(id: number, name: string): ListUpdateResult {
-  const row = getDb().prepare("SELECT id, name, createdAt FROM lists WHERE id = ?").get(id) as unknown as
-    | ListRow
-    | undefined;
-
-  if (!row) {
-    return { status: "not-found" };
-  }
-
-  const trimmed = name.trim();
-  if (trimmed.length === 0) {
-    return { status: "blocked", reason: "List name cannot be empty." };
-  }
-
-  getDb().prepare("UPDATE lists SET name = ? WHERE id = ?").run(trimmed, id);
-
-  return { status: "ok", list: { ...rowToList(row), name: trimmed } };
-}
-
-// Deletes a list and every task in it. The last remaining list can't be deleted: the app always
-// needs at least one list to land on.
-export function deleteList(id: number): ListUpdateResult {
-  const row = getDb().prepare("SELECT id, name, createdAt FROM lists WHERE id = ?").get(id) as unknown as
-    | ListRow
-    | undefined;
-
-  if (!row) {
-    return { status: "not-found" };
-  }
-
-  if (loadLists().length <= 1) {
-    return { status: "blocked", reason: "Can't delete the only list." };
-  }
-
-  // Sub-items reference their parent task, so they go first to keep the foreign key satisfied.
-  getDb().prepare("DELETE FROM tasks WHERE listId = ? AND parentId IS NOT NULL").run(id);
-  getDb().prepare("DELETE FROM tasks WHERE listId = ?").run(id);
-  getDb().prepare("DELETE FROM lists WHERE id = ?").run(id);
-
-  return { status: "ok", list: rowToList(row) };
-}
-
-export function getDefaultListId(): number {
-  return loadLists()[0]!.id;
 }
 
 export function removeTask(id: number): RemoveResult {
@@ -461,7 +401,7 @@ export function setPriority(id: number, priority: boolean): UpdateResult {
   return { status: "ok", task: rowToTask(getTaskRow(id)!) };
 }
 
-// Every task across all lists, in creation order. Sub-items are included so cards can show their
+// Every task, in creation order. Sub-items are included so cards can show their
 // checklist; `groupByStatus` keeps them out of the columns.
 export function loadBoardTasks(): Task[] {
   const rows = getDb().prepare(`SELECT ${TASK_COLUMNS} FROM tasks ORDER BY id`).all() as unknown as TaskRow[];
@@ -492,8 +432,8 @@ export function setStatus(id: number, status: TaskStatus): UpdateResult {
 }
 
 // Creates a typed card on the board, with the same rules as the web app's addCard: a story may
-// sit under an epic and an issue under a story; the card lives in its parent's list, and a
-// completed parent (and its own parent) is reopened since it now has open work.
+// sit under an epic and an issue under a story, and a completed parent (and its own parent) is
+// reopened since it now has open work.
 export function addCard(card: NewCard): UpdateResult {
   const trimmed = card.text.trim();
   if (trimmed.length === 0) {
@@ -506,7 +446,6 @@ export function addCard(card: NewCard): UpdateResult {
     return { status: "blocked", reason: "Unknown board column." };
   }
 
-  let listId = card.listId;
   if (card.parentId !== null) {
     const parent = getTaskRow(card.parentId);
     if (!parent) {
@@ -519,22 +458,19 @@ export function addCard(card: NewCard): UpdateResult {
     if (parent.type !== parentType) {
       return { status: "blocked", reason: card.type === "story" ? "A story can only sit under an epic." : "An issue can only sit under a story." };
     }
-    listId = parent.listId;
-  } else if (!getDb().prepare("SELECT id FROM lists WHERE id = ?").get(listId)) {
-    return { status: "not-found" };
   }
 
   const done = card.status === "done" ? 1 : 0;
   const info = getDb()
     .prepare("INSERT INTO tasks (text, done, createdAt, parentId, listId, status, type) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(trimmed, done, new Date().toISOString(), card.parentId, listId, card.status, card.type);
+    .run(trimmed, done, new Date().toISOString(), card.parentId, listIdFor(card.parentId), card.status, card.type);
   if (card.parentId !== null && !done) {
     reopenParent(card.parentId);
   }
   return { status: "ok", task: rowToTask(getTaskRow(Number(info.lastInsertRowid))!) };
 }
 
-// Epics and stories in every list: the parents a new card can pick from.
+// Epics and stories: the parents a new card can pick from.
 export function loadCardParents(): Task[] {
   const rows = getDb()
     .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE type IN ('epic', 'story') ORDER BY id`)

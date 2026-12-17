@@ -4,7 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import { showItem } from "./show.js";
 import { editItem } from "./edit.js";
-import { addTask, createList, getTask, setPriority, setStatus, toggleTask } from "../store.js";
+import { addTask, getTask, setPriority, setStatus, toggleTask } from "../store.js";
 
 describe("show and edit commands", () => {
   let tempHome: string;
@@ -28,13 +28,12 @@ describe("show and edit commands", () => {
     return spy.mock.calls.map((call) => call[0]);
   }
 
-  it("shows a task's title, column, list, description and sub-items", () => {
-    const work = createList("Work");
-    const task = addTask(work.id, "Fix login", null, { description: "Users get logged out.\nRepro: idle 5m" });
+  it("shows a task's title, column, description and sub-items", () => {
+    const task = addTask("Fix login", null, { description: "Users get logged out.\nRepro: idle 5m" });
     setStatus(task.id, "in-progress");
     setPriority(task.id, true);
-    const first = addTask(work.id, "Find the timeout", task.id);
-    addTask(work.id, "Write a test", task.id);
+    const first = addTask("Find the timeout", task.id);
+    addTask("Write a test", task.id);
     toggleTask(first.id);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
@@ -42,7 +41,7 @@ describe("show and edit commands", () => {
 
     expect(printed(logSpy)).toEqual([
       "#1 Fix login ★",
-      "Status: In progress · List: Work",
+      "Status: In progress",
       "",
       "Users get logged out.\nRepro: idle 5m",
       "",
@@ -53,7 +52,7 @@ describe("show and edit commands", () => {
   });
 
   it("says when a task has no description", () => {
-    const task = addTask(createList("Work").id, "Buy milk");
+    const task = addTask("Buy milk");
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     showItem(task.id);
@@ -71,7 +70,7 @@ describe("show and edit commands", () => {
   });
 
   it("edits only the fields that are passed", () => {
-    const task = addTask(createList("Work").id, "Fix login", null, { description: "Old notes" });
+    const task = addTask("Fix login", null, { description: "Old notes" });
     vi.spyOn(console, "log").mockImplementation(() => {});
 
     editItem(task.id, { description: "New notes" });
@@ -82,7 +81,7 @@ describe("show and edit commands", () => {
   });
 
   it("fails when there is nothing to change, the title is empty or the task is missing", () => {
-    const task = addTask(createList("Work").id, "Fix login");
+    const task = addTask("Fix login");
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     editItem(task.id, {});

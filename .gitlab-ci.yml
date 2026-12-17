@@ -170,7 +170,7 @@ installers:linux:
         export HOME="$(mktemp -d)"
         test "$(taskfile --version)" = "$expected"
         taskfile add "smoke test"
-        taskfile list | grep "smoke test"
+        taskfile board | grep "smoke test"
       )
     - apt-get remove -y taskfile
     - test ! -e /usr/bin/taskfile
@@ -229,7 +229,7 @@ installers:macos:
         taskfile() { "$payload/lib/taskfile/runtime/node" "$payload/lib/taskfile/app/dist/index.js" "$@"; }
         test "$(taskfile --version)" = "$expected"
         taskfile add "smoke test"
-        taskfile list | grep "smoke test"
+        taskfile board | grep "smoke test"
       )
   artifacts:
     paths: [apps/cli/release/*.pkg]

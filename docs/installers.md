@@ -106,11 +106,11 @@ Before uploading, install what you built (on a matching machine) and confirm it 
 ```bash
 # macOS (installs to /usr/local; see "Installing" below to uninstall)
 sudo installer -pkg release/taskfile-X.Y.Z-macos-arm64.pkg -target /
-taskfile --version && taskfile list
+taskfile --version && taskfile board
 
 # Debian/Ubuntu
 sudo apt install ./release/taskfile_X.Y.Z_amd64.deb
-taskfile --version && taskfile list
+taskfile --version && taskfile board
 ```
 
 This also uses your real `~/.taskfile` database; prefix with `HOME=$(mktemp -d)` for a throwaway one.
@@ -134,7 +134,7 @@ to save Actions minutes, so it only runs when started manually:
 
 The **smoke test** is the integration test for this feature. On a fresh runner it installs the real
 artifact the way a user would (`installer -pkg`, `dpkg -i`, or the silent Windows installer), then
-checks that `taskfile --version` matches `package.json`, that `add`/`list` work (exercising the
+checks that `taskfile --version` matches `package.json`, that `add`/`board` work (exercising the
 bundled runtime and `node:sqlite`), and that uninstalling removes the files (Debian) or the `PATH`
 entry (Windows). It runs only against the runner's own architecture.
 

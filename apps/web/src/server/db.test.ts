@@ -22,26 +22,25 @@ afterEach(() => {
 
 describe("changeDataLocation", () => {
   it("copies existing tasks to a new file and switches the live store to it", () => {
-    const list = getStore().loadLists()[0]!;
-    getStore().addTask(list.id, "keep me");
+    getStore().addTask("keep me");
     const target = path.join(dir, "moved", "tasks.db");
 
     const result = changeDataLocation(target);
 
     expect(result).toMatchObject({ ok: true, copied: true, location: { path: target, source: "settings" } });
-    expect(getStore().loadTasks(list.id).map((t) => t.text)).toEqual(["keep me"]);
+    expect(getStore().loadBoardTasks().map((t) => t.text)).toEqual(["keep me"]);
   });
 
   it("uses an existing target as it is instead of overwriting it", () => {
     const target = path.join(dir, "other.db");
     const other = new TaskStore(target);
     other.close();
-    getStore().addTask(getStore().loadLists()[0]!.id, "original");
+    getStore().addTask("original");
 
     const result = changeDataLocation(target);
 
     expect(result).toMatchObject({ ok: true, copied: false });
-    expect(getStore().loadTasks(getStore().loadLists()[0]!.id)).toEqual([]);
+    expect(getStore().loadBoardTasks()).toEqual([]);
   });
 
   it("refuses when TASKFILE_DB pins the location", () => {

@@ -6,7 +6,6 @@ Work tracking
 
 - [x] The Kanban board is the default view (TUI opens on it; it's the web app's home page)
     - [x] Every task sits in a column: Backlog, To-do, In progress or Done
-    - [x] Filter the board to one list
     - [x] Card detail view: title, description, column, priority and a sub-item checklist
 - [x] Tasks have a title and a multi-line description
 
@@ -19,13 +18,17 @@ Core Features
 
 Extra Productivity Features
 
-- [x] Support for "sub-items"
-- [x] Support for different lists of todos
-    - [x] Ability to rename lists
-- [x] Support for viewing "daily snapshots" of todo lists
+- [x] Support for "sub-items" (a checklist on each card)
+- [x] Support for viewing "daily snapshots" of tasks
 - [x] Support for priority todo items
     - [x] Show a yellow asterisk (*) in front of them
     - [x] Place them at the top of the list
+
+Removed for now (the board replaced them)
+
+- Todo lists: several named lists, renaming and deleting them, the per-list checklist view, and the
+  board's list filter and list picker. Databases keep their lists table, so nothing is lost: every
+  task shows on the board, and old snapshots still show the lists they captured.
 
 UI
     - [x] Message bar to show warning/error messages

@@ -5,20 +5,7 @@ import * as path from "path";
 import { PNG } from "pngjs";
 import { render } from "ink-testing-library";
 import { App } from "./App.js";
-import type { Page } from "./Sidebar.js";
-import {
-  addCard,
-  addTask,
-  loadBoardTasks,
-  createList,
-  getDefaultListId,
-  getTask,
-  loadLists,
-  loadSubTasks,
-  loadTasks,
-  setStatus,
-  toggleTask,
-} from "../store.js";
+import { addCard, addTask, getDb, getTask, loadBoardTasks, loadSubTasks, setStatus, toggleTask } from "../store.js";
 import { loadSettings, saveSettings } from "../settings.js";
 import { captureSnapshot, listSnapshots } from "../snapshots.js";
 
@@ -37,9 +24,22 @@ async function backspace(stdin: { write: (data: string) => void }, count: number
   }
 }
 
-// Most tests exercise a list page; the app itself opens on the board.
-function listPage(): Page {
-  return { type: "list", listId: getDefaultListId() };
+// Sends keys one at a time, waiting for a render after each (like real keystrokes).
+async function press(stdin: { write: (data: string) => void }, ...keys: string[]): Promise<void> {
+  for (const key of keys) {
+    stdin.write(key);
+    await delay();
+  }
+}
+
+const LEFT = "\x1B[D";
+const RIGHT = "\x1B[C";
+const UP = "\x1B[A";
+const DOWN = "\x1B[B";
+const SHIFT_TAB = "\x1B[Z";
+
+function task(text: string) {
+  return loadBoardTasks().find((t) => t.text === text);
 }
 
 describe("App", () => {
@@ -57,733 +57,236 @@ describe("App", () => {
     fs.rmSync(tempHome, { recursive: true, force: true });
   });
 
-  it("toggles the selected task's done state with space", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-    addTask(getDefaultListId(), "Walk the dog");
+  it("opens on the board, with only Board and Settings in the sidebar", async () => {
+    addTask("Buy milk");
 
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
+    const { lastFrame, unmount } = render(<App />);
     await delay();
 
-    stdin.write("j");
-    await delay();
-    stdin.write(" ");
-    await delay();
-
-    const tasks = loadTasks(getDefaultListId());
-    expect(tasks.find((t) => t.text === "Walk the dog")?.done).toBe(true);
-    expect(tasks.find((t) => t.text === "Buy milk")?.done).toBe(false);
+    const frame = lastFrame()!;
+    expect(frame).toContain("Backlog (1)");
+    expect(frame).toContain("#1 Buy milk");
+    expect(frame).toContain("Settings");
+    expect(frame).not.toContain("Todos");
+    expect(frame).not.toContain("List:");
 
     unmount();
   });
 
-  it("updates the progress bar live as tasks are toggled done", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-    addTask(getDefaultListId(), "Walk the dog");
+  describe("page navigation", () => {
+    it("switches between Board and Settings with Tab and Shift+Tab", async () => {
+      const { stdin, lastFrame, unmount } = render(<App />);
+      await delay();
 
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
+      await press(stdin, "\t");
+      expect(lastFrame()).toContain("Window width");
 
-    expect(lastFrame()).toContain("Progress 0 %");
+      await press(stdin, "\t");
+      expect(lastFrame()).not.toContain("Window width");
 
-    stdin.write(" ");
-    await delay();
+      await press(stdin, SHIFT_TAB);
+      expect(lastFrame()).toContain("Window width");
 
-    expect(lastFrame()).toContain("Progress 50 %");
+      unmount();
+    });
 
-    unmount();
+    it("cycles pages with Up/Down while the sidebar has focus, without touching the board", async () => {
+      addTask("Buy milk");
+      addTask("Walk the dog");
+
+      const { stdin, lastFrame, unmount } = render(<App />);
+      await delay();
+
+      await press(stdin, LEFT, DOWN);
+      expect(lastFrame()).toContain("Window width");
+
+      await press(stdin, UP);
+      expect(lastFrame()).not.toContain("Window width");
+      expect(lastFrame()).toContain("#1 Buy milk"); // the board stays visible while the sidebar has focus
+
+      // Board keys are inert while the sidebar has focus...
+      await press(stdin, ".");
+      expect(task("Buy milk")?.status).toBe("backlog");
+
+      // ...and work again once Right hands focus back, with the selection where it was.
+      await press(stdin, RIGHT, ".");
+      expect(task("Buy milk")?.status).toBe("todo");
+      expect(task("Walk the dog")?.status).toBe("backlog");
+
+      unmount();
+    });
   });
 
-  it("removes the selected task after confirming with y", async () => {
-    addTask(getDefaultListId(), "Buy milk");
+  it("refuses to delete a card that still has sub-items, and clears the message on the next key", async () => {
+    const parent = addTask("Plan trip");
+    addTask("Book flights", parent.id);
 
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
+    const { stdin, lastFrame, unmount } = render(<App />);
     await delay();
 
-    stdin.write("d");
-    await delay();
-    stdin.write("y");
-    await delay();
-
-    expect(loadTasks(getDefaultListId())).toHaveLength(0);
-
-    unmount();
-  });
-
-  it("does not remove the selected task when the delete is cancelled", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("d");
-    await delay();
-    stdin.write("n");
-    await delay();
-
-    expect(loadTasks(getDefaultListId())).toHaveLength(1);
-
-    unmount();
-  });
-
-  it("adds a new task from the add-mode text input", async () => {
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("a");
-    await delay();
-    stdin.write("Write plan doc");
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    const tasks = loadTasks(getDefaultListId());
-    expect(tasks).toHaveLength(1);
-    expect(tasks[0].text).toBe("Write plan doc");
-
-    unmount();
-  });
-
-  it("adds a sub-item under the selected main item with s", async () => {
-    addTask(getDefaultListId(), "Plan trip");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("s");
-    await delay();
-    stdin.write("Book flights");
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    const tasks = loadTasks(getDefaultListId());
-    const subItem = tasks.find((t) => t.text === "Book flights");
-    expect(subItem?.parentId).toBe(1);
-
-    unmount();
-  });
-
-  it("adds a sibling sub-item when s is pressed with a sub-item selected", async () => {
-    addTask(getDefaultListId(), "Plan trip");
-    addTask(getDefaultListId(), "Book flights", 1);
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("j"); // select the sub-item
-    await delay();
-    stdin.write("s");
-    await delay();
-    stdin.write("Book hotel");
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    const tasks = loadTasks(getDefaultListId());
-    const sibling = tasks.find((t) => t.text === "Book hotel");
-    expect(sibling?.parentId).toBe(1);
-
-    unmount();
-  });
-
-  it("blocks completing a main item with an incomplete sub-item and shows a message", async () => {
-    addTask(getDefaultListId(), "Plan trip");
-    addTask(getDefaultListId(), "Book flights", 1);
-
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write(" "); // try to complete the main item
-    await delay();
-
-    expect(loadTasks(getDefaultListId()).find((t) => t.id === 1)?.done).toBe(false);
-    expect(lastFrame()).toContain("Complete all sub-items before completing this item.");
-
-    unmount();
-  });
-
-  it("reverts an already-complete main item to incomplete when a sub-item is unchecked", async () => {
-    addTask(getDefaultListId(), "Plan trip");
-    addTask(getDefaultListId(), "Book flights", 1);
-    toggleTask(2);
-    toggleTask(1);
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("j"); // select the sub-item
-    await delay();
-    stdin.write(" "); // uncheck it
-    await delay();
-
-    expect(loadTasks(getDefaultListId()).find((t) => t.id === 1)?.done).toBe(false);
-
-    unmount();
-  });
-
-  it("blocks deleting a main item with sub-items and shows a message instead of prompting", async () => {
-    addTask(getDefaultListId(), "Plan trip");
-    addTask(getDefaultListId(), "Book flights", 1);
-
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("d");
-    await delay();
-
-    expect(lastFrame()).not.toContain("(y/n)");
+    await press(stdin, "d");
     expect(lastFrame()).toContain("Delete all sub-items first.");
-    expect(loadTasks(getDefaultListId())).toHaveLength(2);
+    expect(lastFrame()).not.toContain("(y/n)");
+
+    await press(stdin, "j");
+    expect(lastFrame()).not.toContain("Delete all sub-items first.");
 
     unmount();
   });
 
-  it("clears a shown message on the next navigation keypress", async () => {
-    addTask(getDefaultListId(), "Plan trip");
-    addTask(getDefaultListId(), "Book flights", 1);
+  describe("editing a card with e", () => {
+    it("edits the selected card's text and saves with Enter", async () => {
+      addTask("Buy milk");
+
+      const { stdin, unmount } = render(<App />);
+      await delay();
+
+      stdin.write("e");
+      await delay();
+      await backspace(stdin, 4); // remove "milk"
+      stdin.write("eggs");
+      await delay();
+      stdin.write("\r");
+      await delay();
+
+      expect(loadBoardTasks()[0]?.text).toBe("Buy eggs");
+
+      unmount();
+    });
+
+    it("edits the selected card's text and saves via Tab to the Save button", async () => {
+      addTask("Buy milk");
+
+      const { stdin, unmount } = render(<App />);
+      await delay();
+
+      stdin.write("e");
+      await delay();
+      await backspace(stdin, 4);
+      stdin.write("eggs");
+      await delay();
+      stdin.write("\t"); // input -> description
+      await delay();
+      stdin.write("\t"); // description -> priority
+      await delay();
+      stdin.write("\t"); // priority -> save
+      await delay();
+      stdin.write("\r");
+      await delay();
+
+      expect(loadBoardTasks()[0]?.text).toBe("Buy eggs");
+
+      unmount();
+    });
+
+    it("discards edits when Escape is pressed", async () => {
+      addTask("Buy milk");
+
+      const { stdin, unmount } = render(<App />);
+      await delay();
+
+      stdin.write("e");
+      await delay();
+      stdin.write("zzz");
+      await delay();
+      stdin.write("\x1B");
+      await delay();
+
+      expect(loadBoardTasks()[0]?.text).toBe("Buy milk");
+
+      unmount();
+    });
+
+    it("discards edits when tabbing to Cancel and pressing Enter", async () => {
+      addTask("Buy milk");
+
+      const { stdin, unmount } = render(<App />);
+      await delay();
+
+      stdin.write("e");
+      await delay();
+      stdin.write("zzz");
+      await delay();
+      stdin.write("\t"); // input -> description
+      await delay();
+      stdin.write("\t"); // description -> priority
+      await delay();
+      stdin.write("\t"); // priority -> save
+      await delay();
+      stdin.write("\t"); // save -> cancel
+      await delay();
+      stdin.write("\r");
+      await delay();
+
+      expect(loadBoardTasks()[0]?.text).toBe("Buy milk");
+
+      unmount();
+    });
+
+    it("toggles the priority flag from the edit modal and saves it", async () => {
+      addTask("Buy milk");
+
+      const { stdin, unmount } = render(<App />);
+      await delay();
+
+      stdin.write("e");
+      await delay();
+      stdin.write("\t"); // input -> description
+      await delay();
+      stdin.write("\t"); // description -> priority
+      await delay();
+      stdin.write(" "); // toggle priority on
+      await delay();
+      stdin.write("\t"); // priority -> save
+      await delay();
+      stdin.write("\r");
+      await delay();
 
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
+      expect(loadBoardTasks()[0]?.priority).toBe(true);
 
-    stdin.write(" ");
-    await delay();
-    expect(lastFrame()).toContain("Complete all sub-items before completing this item.");
+      unmount();
+    });
 
-    stdin.write("j");
-    await delay();
+    it("does not switch pages with Tab while the edit modal is open", async () => {
+      addTask("Buy milk");
 
-    expect(lastFrame()).not.toContain("Complete all sub-items before completing this item.");
+      const { stdin, lastFrame, unmount } = render(<App />);
+      await delay();
 
-    unmount();
-  });
+      stdin.write("e");
+      await delay();
+      stdin.write("\t");
+      await delay();
 
-  it("opens on the board and tabs through the lists to Settings", async () => {
-    addTask(getDefaultListId(), "Buy milk");
+      expect(lastFrame()).not.toContain("Window width");
 
-    const { stdin, lastFrame, unmount } = render(<App />);
-    await delay();
+      unmount();
+    });
 
-    expect(lastFrame()).toContain("Backlog (1)");
-    expect(lastFrame()).toContain("#1 Buy milk");
-    expect(lastFrame()).not.toContain("[ ] #1 Buy milk");
+    it("blocks saving an edit that clears all the task's text", async () => {
+      addTask("Buy milk");
 
-    stdin.write("\t"); // Board -> Todos
-    await delay();
-    expect(lastFrame()).toContain("[ ] #1 Buy milk");
+      const { stdin, unmount } = render(<App />);
+      await delay();
 
-    stdin.write("\t"); // Todos -> Settings
-    await delay();
+      stdin.write("e");
+      await delay();
+      await backspace(stdin, 8); // remove "Buy milk"
+      stdin.write("\r");
+      await delay();
 
-    expect(lastFrame()).toContain("Window width");
-    expect(lastFrame()).toContain("Window height");
+      expect(loadBoardTasks()[0]?.text).toBe("Buy milk");
 
-    unmount();
-  });
+      unmount();
+    });
 
-  it("cycles backward through pages with Shift+Tab", async () => {
-    const { stdin, lastFrame, unmount } = render(<App />);
-    await delay();
-
-    stdin.write("\x1B[Z"); // Shift+Tab: Board wraps around to Settings
-    await delay();
-
-    expect(lastFrame()).toContain("Window width");
-
-    unmount();
-  });
-
-  it("creates a new list with Ctrl+N and switches to it", async () => {
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x0E"); // Ctrl+N
-    await delay();
-    stdin.write("Coding Todos");
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    expect(loadLists().map((l) => l.name)).toEqual(["Todos", "Coding Todos"]);
-    expect(lastFrame()).toContain("Coding Todos");
-    expect(lastFrame()).toContain("No tasks yet. Press a to add one.");
-
-    unmount();
-  });
-
-  it("cancels new-list creation with Escape", async () => {
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x0E"); // Ctrl+N
-    await delay();
-    stdin.write("Abandoned");
-    await delay();
-    stdin.write("\x1B"); // Escape
-    await delay();
-
-    expect(loadLists().map((l) => l.name)).toEqual(["Todos"]);
-    expect(lastFrame()).not.toContain("Abandoned");
-
-    unmount();
-  });
-
-  it("renames the current list with r and reflects it in the sidebar", async () => {
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("r");
-    await delay();
-    await backspace(stdin, 5); // remove "Todos"
-    stdin.write("Personal");
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    expect(loadLists()[0]?.name).toBe("Personal");
-    expect(lastFrame()).toContain("Personal");
-    expect(lastFrame()).not.toContain("Todos");
-
-    unmount();
-  });
-
-  it("deletes the current list and its tasks with D after confirming, landing on the neighboring list", async () => {
-    const other = createList("Other list");
-    addTask(other.id, "Doomed task");
-
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\t"); // Todos -> Other list
-    await delay();
-    stdin.write("D");
-    await delay();
-
-    expect(lastFrame()).toContain('Delete list "Other list" and its 1 task(s)? (y/n)');
-
-    stdin.write("y");
-    await delay();
-
-    expect(loadLists().map((l) => l.name)).toEqual(["Todos"]);
-    expect(loadTasks(other.id)).toEqual([]);
-    expect(lastFrame()).not.toContain("Other list");
-    expect(lastFrame()).not.toContain("Delete list");
-    expect(lastFrame()).toContain("No tasks yet. Press a to add one.");
-
-    unmount();
-  });
-
-  it("deletes a list from the sidebar with D without entering its content", async () => {
-    createList("Other list");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x1B[D"); // Left -> nav focus
-    await delay();
-    stdin.write("D");
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    expect(loadLists().map((l) => l.name)).toEqual(["Other list"]);
-
-    unmount();
-  });
-
-  it("keeps the list when the delete-list confirmation is declined", async () => {
-    createList("Other list");
-    addTask(getDefaultListId(), "Precious");
-
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("D");
-    await delay();
-    stdin.write("n");
-    await delay();
-
-    expect(loadLists().map((l) => l.name)).toEqual(["Todos", "Other list"]);
-    expect(loadTasks(getDefaultListId())).toHaveLength(1);
-    expect(lastFrame()).not.toContain("Delete list");
-    expect(lastFrame()).toContain("Precious");
-
-    unmount();
-  });
-
-  it("refuses to delete the only list and shows a message", async () => {
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("D");
-    await delay();
-
-    expect(lastFrame()).toContain("Can't delete the only list.");
-    expect(lastFrame()).not.toContain("Delete list");
-    expect(loadLists()).toHaveLength(1);
-
-    unmount();
-  });
-
-  it("does not trigger list deletion with D while typing in add mode", async () => {
-    createList("Other list");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("a");
-    await delay();
-    stdin.write("D");
-    await delay();
-
-    expect(loadLists()).toHaveLength(2);
-
-    unmount();
-  });
-
-  it("stops content keys from responding after Left moves focus to the sidebar", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x1B[D"); // Left arrow -> nav focus
-    await delay();
-    stdin.write(" "); // would toggle done if content still had focus
-    await delay();
-
-    expect(loadTasks(getDefaultListId())[0]?.done).toBe(false);
-
-    unmount();
-  });
-
-  it("restores content keys after Right moves focus back from the sidebar", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x1B[D"); // Left -> nav focus
-    await delay();
-    stdin.write("\x1B[C"); // Right -> content focus
-    await delay();
-    stdin.write(" ");
-    await delay();
-
-    expect(loadTasks(getDefaultListId())[0]?.done).toBe(true);
-
-    unmount();
-  });
-
-  it("keeps the content pane visible while the sidebar has focus", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x1B[D"); // Left -> nav focus
-    await delay();
-
-    expect(lastFrame()).toContain("Buy milk");
-
-    unmount();
-  });
-
-  it("cycles pages with Up/Down while the sidebar has focus, same as Tab", async () => {
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x1B[D"); // Left -> nav focus
-    await delay();
-    stdin.write("\x1B[B"); // Down -> Settings
-    await delay();
-
-    expect(lastFrame()).toContain("Window width");
-
-    stdin.write("\x1B[A"); // Up -> back to Todos
-    await delay();
-    expect(lastFrame()).not.toContain("Window width");
-
-    stdin.write("\x1B[A"); // Up -> Board
-    await delay();
-    expect(lastFrame()).toContain("Backlog (0)");
-
-    unmount();
-  });
-
-  it("does not move the task selection with Up/Down while the sidebar has focus", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-    addTask(getDefaultListId(), "Walk the dog");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x1B[D"); // Left -> nav focus
-    await delay();
-    stdin.write("\x1B[B"); // Down (cycles to Settings, should not touch task selection)
-    await delay();
-    stdin.write("\x1B[A"); // Up (back to Todos)
-    await delay();
-    stdin.write("\x1B[C"); // Right -> content focus
-    await delay();
-    stdin.write(" "); // toggle whatever is still selected
-
-    await delay();
-
-    const tasks = loadTasks(getDefaultListId());
-    expect(tasks.find((t) => t.text === "Buy milk")?.done).toBe(true);
-    expect(tasks.find((t) => t.text === "Walk the dog")?.done).toBe(false);
-
-    unmount();
-  });
-
-  it("renames a list from the sidebar without entering its content", async () => {
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x1B[D"); // Left -> nav focus
-    await delay();
-    stdin.write("r");
-    await delay();
-    await backspace(stdin, 5); // remove "Todos"
-    stdin.write("Personal");
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    expect(loadLists()[0]?.name).toBe("Personal");
-    expect(lastFrame()).toContain("Personal");
-    expect(lastFrame()).not.toContain("Todos");
-
-    unmount();
-  });
-
-  it("cancels a sidebar rename with Escape and leaves the name unchanged", async () => {
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x1B[D"); // Left -> nav focus
-    await delay();
-    stdin.write("r");
-    await delay();
-    stdin.write("Discarded");
-    await delay();
-    stdin.write("\x1B"); // Escape
-    await delay();
-
-    expect(loadLists()[0]?.name).toBe("Todos");
-    expect(lastFrame()).not.toContain("Discarded");
-
-    unmount();
-  });
-
-  it("does nothing when r is pressed with the sidebar focused on Settings", async () => {
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x1B[D"); // Left -> nav focus
-    await delay();
-    stdin.write("\x1B[B"); // Down -> Settings row
-    await delay();
-    stdin.write("r");
-    await delay();
-
-    expect(lastFrame()).not.toContain("Rename list:");
-    expect(loadLists().map((l) => l.name)).toEqual(["Todos"]);
-
-    unmount();
-  });
-
-  it("keeps each list's tasks and selection independent when switching with Tab", async () => {
-    addTask(getDefaultListId(), "Default list task");
-
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("\x0E"); // Ctrl+N
-    await delay();
-    stdin.write("Second list");
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    expect(lastFrame()).not.toContain("Default list task");
-
-    stdin.write("\t"); // Second list -> Settings
-    await delay();
-    stdin.write("\t"); // Settings -> Board
-    await delay();
-    stdin.write("\t"); // Board -> first list (Todos)
-    await delay();
-
-    expect(lastFrame()).toContain("Default list task");
-
-    unmount();
-  });
-
-  it("does not switch pages with Tab while add-mode text entry is active", async () => {
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("a");
-    await delay();
-    stdin.write("\t");
-    await delay();
-
-    expect(lastFrame()).not.toContain("Window width");
-
-    unmount();
-  });
-
-  it("edits the selected task's text and saves with Enter", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("e");
-    await delay();
-    await backspace(stdin, 4); // remove "milk"
-    stdin.write("eggs");
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    expect(loadTasks(getDefaultListId())[0]?.text).toBe("Buy eggs");
-
-    unmount();
-  });
-
-  it("edits the selected task's text and saves via Tab to the Save button", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("e");
-    await delay();
-    await backspace(stdin, 4);
-    stdin.write("eggs");
-    await delay();
-    stdin.write("\t"); // input -> description
-    await delay();
-    stdin.write("\t"); // description -> priority
-    await delay();
-    stdin.write("\t"); // priority -> save
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    expect(loadTasks(getDefaultListId())[0]?.text).toBe("Buy eggs");
-
-    unmount();
-  });
-
-  it("discards edits when Escape is pressed", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("e");
-    await delay();
-    stdin.write("zzz");
-    await delay();
-    stdin.write("\x1B");
-    await delay();
-
-    expect(loadTasks(getDefaultListId())[0]?.text).toBe("Buy milk");
-
-    unmount();
-  });
-
-  it("discards edits when tabbing to Cancel and pressing Enter", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("e");
-    await delay();
-    stdin.write("zzz");
-    await delay();
-    stdin.write("\t"); // input -> description
-    await delay();
-    stdin.write("\t"); // description -> priority
-    await delay();
-    stdin.write("\t"); // priority -> save
-    await delay();
-    stdin.write("\t"); // save -> cancel
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    expect(loadTasks(getDefaultListId())[0]?.text).toBe("Buy milk");
-
-    unmount();
-  });
-
-  it("toggles the priority flag from the edit modal and saves it", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("e");
-    await delay();
-    stdin.write("\t"); // input -> description
-    await delay();
-    stdin.write("\t"); // description -> priority
-    await delay();
-    stdin.write(" "); // toggle priority on
-    await delay();
-    stdin.write("\t"); // priority -> save
-    await delay();
-    stdin.write("\r");
-    await delay();
-
-    expect(loadTasks(getDefaultListId())[0]?.priority).toBe(true);
-
-    unmount();
-  });
-
-  it("does not switch pages with Tab while the edit modal is open", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("e");
-    await delay();
-    stdin.write("\t");
-    await delay();
-
-    expect(lastFrame()).not.toContain("Window width");
-
-    unmount();
-  });
-
-  it("blocks saving an edit that clears all the task's text", async () => {
-    addTask(getDefaultListId(), "Buy milk");
-
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
-    await delay();
-
-    stdin.write("e");
-    await delay();
-    await backspace(stdin, 8); // remove "Buy milk"
-    stdin.write("\r");
-    await delay();
-
-    expect(loadTasks(getDefaultListId())[0]?.text).toBe("Buy milk");
-
-    unmount();
   });
 
   it("saves an edited window width from the Settings page and applies it live", async () => {
-    const { stdin, unmount } = render(<App initialPage={listPage()} />);
+    const { stdin, unmount } = render(<App />);
     await delay();
 
-    stdin.write("\t"); // Todos -> Settings
+    stdin.write("\t"); // Board -> Settings
     await delay();
     stdin.write("\r"); // start editing width
     await delay();
@@ -798,10 +301,10 @@ describe("App", () => {
   });
 
   it("cycles the background from the Settings page and persists it", async () => {
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
+    const { stdin, lastFrame, unmount } = render(<App />);
     await delay();
 
-    stdin.write("\t"); // Todos -> Settings
+    stdin.write("\t"); // Board -> Settings
     await delay();
     stdin.write("\x1B[C"); // focus content
     await delay();
@@ -826,7 +329,7 @@ describe("App", () => {
     fs.writeFileSync(file, PNG.sync.write(png));
     saveSettings({ backgroundImage: file });
 
-    const { lastFrame, unmount } = render(<App initialPage={listPage()} />);
+    const { lastFrame, unmount } = render(<App />);
     await delay();
 
     expect(lastFrame()).toContain("▀");
@@ -838,7 +341,7 @@ describe("App", () => {
   it("warns instead of crashing when the background image can't be loaded", async () => {
     saveSettings({ backgroundImage: "/nonexistent/bg.png" });
 
-    const { lastFrame, unmount } = render(<App initialPage={listPage()} />);
+    const { lastFrame, unmount } = render(<App />);
     await delay();
 
     expect(lastFrame()).toContain("Could not load background image");
@@ -864,10 +367,10 @@ describe("App", () => {
   });
 
   it("opens the snapshots modal with h and shows a seeded snapshot's date", async () => {
-    addTask(getDefaultListId(), "Buy milk");
+    addTask("Buy milk");
     captureSnapshot("2026-08-20");
 
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
+    const { stdin, lastFrame, unmount } = render(<App />);
     await delay();
 
     stdin.write("h");
@@ -882,7 +385,7 @@ describe("App", () => {
   it("closes the snapshots modal with Escape without changing the view", async () => {
     captureSnapshot("2026-08-20");
 
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
+    const { stdin, lastFrame, unmount } = render(<App />);
     await delay();
 
     stdin.write("h");
@@ -896,10 +399,10 @@ describe("App", () => {
   });
 
   it("views a selected snapshot read-only and shows the snapshot title instead of the progress bar", async () => {
-    addTask(getDefaultListId(), "Buy milk");
+    addTask("Buy milk");
     captureSnapshot("2026-08-20");
 
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
+    const { stdin, lastFrame, unmount } = render(<App />);
     await delay();
 
     stdin.write("h");
@@ -911,19 +414,19 @@ describe("App", () => {
     expect(lastFrame()).not.toContain("Progress");
     expect(lastFrame()).toContain("Buy milk");
 
-    // mutation keys must be inert while viewing a snapshot
-    stdin.write(" ");
+    // board keys must be inert while viewing a snapshot
+    stdin.write(".");
     await delay();
-    expect(loadTasks(getDefaultListId())[0]?.done).toBe(false);
+    expect(loadBoardTasks()[0]?.status).toBe("backlog");
 
     unmount();
   });
 
   it("returns to the live view from a snapshot with Escape", async () => {
-    addTask(getDefaultListId(), "Buy milk");
+    addTask("Buy milk");
     captureSnapshot("2026-08-20");
 
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
+    const { stdin, lastFrame, unmount } = render(<App />);
     await delay();
 
     stdin.write("h");
@@ -942,7 +445,7 @@ describe("App", () => {
   it("deletes a snapshot from the modal after confirming with y", async () => {
     captureSnapshot("2026-08-20");
 
-    const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
+    const { stdin, lastFrame, unmount } = render(<App />);
     await delay();
 
     stdin.write("h");
@@ -960,32 +463,26 @@ describe("App", () => {
     unmount();
   });
 
-  describe("status board", () => {
-    it("t cycles the selected task through the columns and back to backlog", async () => {
-      addTask(getDefaultListId(), "Buy milk");
 
-      const { stdin, lastFrame, unmount } = render(<App initialPage={listPage()} />);
+  describe("status board", () => {
+    it("shows cards from every list an older database has", async () => {
+      getDb().prepare("INSERT INTO lists (name, createdAt) VALUES ('Work', '')").run();
+      addTask("Buy milk");
+      getDb().prepare("INSERT INTO tasks (text, done, createdAt, listId, status) VALUES ('Write report', 0, '', 2, 'todo')").run();
+
+      const { lastFrame, unmount } = render(<App />);
       await delay();
 
-      expect(lastFrame()).toContain("[Backlog]");
-
-      const seen: string[] = [];
-      for (let i = 0; i < 4; i++) {
-        stdin.write("t");
-        await delay();
-        seen.push(loadTasks(getDefaultListId())[0]!.status);
-      }
-
-      expect(seen).toEqual(["todo", "in-progress", "done", "backlog"]);
+      expect(lastFrame()).toContain("#1 Buy milk");
+      expect(lastFrame()).toContain("#2 Write report");
 
       unmount();
     });
 
-    it("shows cards from every list in their columns, with sub-items as a checklist count", async () => {
-      const other = createList("Other list");
-      const parent = addTask(getDefaultListId(), "Buy milk");
-      addTask(getDefaultListId(), "Check the date", parent.id);
-      setStatus(addTask(other.id, "Write report", null, { description: "Q4 numbers" }).id, "in-progress");
+    it("shows cards in their columns, with sub-items as a checklist count", async () => {
+      const parent = addTask("Buy milk");
+      addTask("Check the date", parent.id);
+      setStatus(addTask("Write report", null, { description: "Q4 numbers" }).id, "in-progress");
 
       const { lastFrame, unmount } = render(<App />);
       await delay();
@@ -1000,29 +497,6 @@ describe("App", () => {
       unmount();
     });
 
-    it("filters the board to one list with p", async () => {
-      const other = createList("Other list");
-      addTask(getDefaultListId(), "Buy milk");
-      addTask(other.id, "Write report");
-
-      const { stdin, lastFrame, unmount } = render(<App />);
-      await delay();
-
-      expect(lastFrame()).toContain("List: all");
-      stdin.write("p"); // Todos only
-      await delay();
-      expect(lastFrame()).toContain("List: Todos");
-      expect(lastFrame()).toContain("Buy milk");
-      expect(lastFrame()).not.toContain("Write report");
-
-      stdin.write("p"); // Other list only
-      await delay();
-      expect(lastFrame()).not.toContain("Buy milk");
-      expect(lastFrame()).toContain("Write report");
-
-      unmount();
-    });
-
     it("adds a card to the selected column with a", async () => {
       const { stdin, lastFrame, unmount } = render(<App />);
       await delay();
@@ -1031,7 +505,7 @@ describe("App", () => {
       await delay();
       stdin.write("a");
       await delay();
-      expect(lastFrame()).toContain("New card in To-do (list: Todos)");
+      expect(lastFrame()).toContain("New card in To-do");
       stdin.write("\t"); // Type (plain task) -> Title
       await delay();
       stdin.write("Plan sprint");
@@ -1039,14 +513,14 @@ describe("App", () => {
       stdin.write("\r");
       await delay();
 
-      expect(loadTasks(getDefaultListId())).toMatchObject([{ text: "Plan sprint", status: "todo" }]);
+      expect(loadBoardTasks()).toMatchObject([{ text: "Plan sprint", status: "todo" }]);
       expect(lastFrame()).toContain("To-do (1)");
 
       unmount();
     });
 
     it("moves the selected card between columns with . and ,", async () => {
-      addTask(getDefaultListId(), "Buy milk");
+      addTask("Buy milk");
 
       const { stdin, lastFrame, unmount } = render(<App />);
       await delay();
@@ -1056,18 +530,18 @@ describe("App", () => {
       stdin.write(".");
       await delay();
 
-      expect(loadTasks(getDefaultListId())[0]!.status).toBe("in-progress");
+      expect(loadBoardTasks()[0]!.status).toBe("in-progress");
       expect(lastFrame()).toContain("In progress (1)");
 
       stdin.write(",");
       await delay();
-      expect(loadTasks(getDefaultListId())[0]!.status).toBe("todo");
+      expect(loadBoardTasks()[0]!.status).toBe("todo");
 
       unmount();
     });
 
     it("deletes the selected card with d after confirming", async () => {
-      addTask(getDefaultListId(), "Buy milk");
+      addTask("Buy milk");
 
       const { stdin, lastFrame, unmount } = render(<App />);
       await delay();
@@ -1078,14 +552,14 @@ describe("App", () => {
       stdin.write("y");
       await delay();
 
-      expect(loadTasks(getDefaultListId())).toEqual([]);
+      expect(loadBoardTasks()).toEqual([]);
       expect(lastFrame()).toContain("Backlog (0)");
 
       unmount();
     });
 
-    it("moving a card into Done completes the task, and the list view reflects it", async () => {
-      setStatus(addTask(getDefaultListId(), "Buy milk").id, "in-progress");
+    it("moving a card into Done completes the task and strikes it through", async () => {
+      setStatus(addTask("Buy milk").id, "in-progress");
 
       const { stdin, lastFrame, unmount } = render(<App />);
       await delay();
@@ -1097,21 +571,17 @@ describe("App", () => {
       stdin.write(".");
       await delay();
 
-      expect(loadTasks(getDefaultListId())[0]).toMatchObject({ done: true, status: "done" });
-
-      stdin.write("\t"); // Board -> Todos
-      await delay();
-
-      expect(lastFrame()).toContain("[x] #1 Buy milk");
-      expect(lastFrame()).toContain("[Done]");
+      expect(loadBoardTasks()[0]).toMatchObject({ done: true, status: "done" });
+      expect(lastFrame()).toContain("Done (1)");
+      expect(lastFrame()).toContain("Progress 100 %");
 
       unmount();
     });
 
     describe("card detail", () => {
       it("opens with enter to show the description and sub-items, and closes with esc", async () => {
-        const parent = addTask(getDefaultListId(), "Fix login", null, { description: "Users get logged out." });
-        addTask(getDefaultListId(), "Find the timeout", parent.id);
+        const parent = addTask("Fix login", null, { description: "Users get logged out." });
+        addTask("Find the timeout", parent.id);
 
         const { stdin, lastFrame, unmount } = render(<App />);
         await delay();
@@ -1121,7 +591,8 @@ describe("App", () => {
 
         const frame = lastFrame()!;
         expect(frame).toContain("#1 Fix login");
-        expect(frame).toContain("Backlog · list: Todos");
+        expect(frame).toContain("Backlog");
+        expect(frame).not.toContain("list:");
         expect(frame).toContain("Users get logged out.");
         expect(frame).toContain("Sub-items (0/1)");
         expect(frame).toContain("[ ] #2 Find the timeout");
@@ -1134,8 +605,8 @@ describe("App", () => {
       });
 
       it("toggles and adds sub-items from the checklist", async () => {
-        const parent = addTask(getDefaultListId(), "Fix login");
-        const child = addTask(getDefaultListId(), "Find the timeout", parent.id);
+        const parent = addTask("Fix login");
+        const child = addTask("Find the timeout", parent.id);
 
         const { stdin, lastFrame, unmount } = render(<App />);
         await delay();
@@ -1161,7 +632,7 @@ describe("App", () => {
       });
 
       it("edits the title and a multi-line description, saving with ctrl+s", async () => {
-        addTask(getDefaultListId(), "Fix login");
+        addTask("Fix login");
 
         const { stdin, lastFrame, unmount } = render(<App />);
         await delay();
@@ -1195,7 +666,7 @@ describe("App", () => {
       });
 
       it("moves the open card with . and deletes it with d", async () => {
-        addTask(getDefaultListId(), "Fix login");
+        addTask("Fix login");
 
         const { stdin, lastFrame, unmount } = render(<App />);
         await delay();
@@ -1205,7 +676,7 @@ describe("App", () => {
         stdin.write(".");
         await delay();
         expect(getTask(1)?.status).toBe("todo");
-        expect(lastFrame()).toContain("To-do · list: Todos");
+        expect(lastFrame()).toContain("To-do");
 
         stdin.write("d");
         await delay();
@@ -1266,7 +737,7 @@ describe("App", () => {
       });
 
       it("with an epic selected, starts as a story under it, which shows as its own card and in the epic's detail", async () => {
-        addCard({ text: "Launch v2", type: "epic", parentId: null, listId: getDefaultListId(), status: "backlog" });
+        addCard({ text: "Launch v2", type: "epic", parentId: null, status: "backlog" });
 
         const { stdin, lastFrame, unmount } = render(<App />);
         await delay();

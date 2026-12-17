@@ -26,7 +26,6 @@ npx @rushinglabs/taskfile board              # every column and its cards
 npx @rushinglabs/taskfile status 1 in-progress
 npx @rushinglabs/taskfile show 1             # title, column, description, sub-items
 npx @rushinglabs/taskfile edit 1 --description "Repro: idle for 5 minutes, then refresh."
-npx @rushinglabs/taskfile list               # the first list as a checklist
 npx @rushinglabs/taskfile remove 1
 ```
 
@@ -104,7 +103,7 @@ Runs the TypeScript source directly — fastest way to iterate:
 
 ```bash
 npm run dev -- add "Buy milk"
-npm run dev -- list
+npm run dev -- board
 npm run dev -- remove 1
 ```
 
@@ -120,7 +119,7 @@ Matches what actually ships:
 ```bash
 npm run build
 node dist/index.js add "Buy milk"
-node dist/index.js list
+node dist/index.js board
 node dist/index.js remove 1
 ```
 
@@ -132,7 +131,7 @@ Simulates installing the package globally, so you can run it as `taskfile` from 
 npm run build
 npm link
 taskfile add "Buy milk"
-taskfile list
+taskfile board
 ```
 
 When you're done, remove the link with:

@@ -106,7 +106,7 @@ jobs:
           export HOME="$(mktemp -d)"
           test "$(taskfile --version)" = "$(node -p "require('./apps/cli/package.json').version")"
           taskfile add "smoke test"
-          taskfile list | grep "smoke test"
+          taskfile board | grep "smoke test"
 
       - name: Smoke test (Debian)
         if: matrix.platform == 'linux'
@@ -115,7 +115,7 @@ jobs:
           export HOME="$(mktemp -d)"
           test "$(taskfile --version)" = "$(node -p "require('./apps/cli/package.json').version")"
           taskfile add "smoke test"
-          taskfile list | grep "smoke test"
+          taskfile board | grep "smoke test"
           sudo apt-get remove -y taskfile
           test ! -e /usr/bin/taskfile
           test ! -e /usr/lib/taskfile
@@ -142,8 +142,8 @@ jobs:
           $version = Invoke-Checked "$dir\taskfile.cmd" @('--version')
           if ($version -ne $expected) { throw "Expected version $expected, got $version" }
           Invoke-Checked "$dir\taskfile.cmd" @('add', 'smoke test') | Out-Null
-          $listing = Invoke-Checked "$dir\taskfile.cmd" @('list')
-          if (-not ($listing -match 'smoke test')) { throw "Task missing from list output: $listing" }
+          $listing = Invoke-Checked "$dir\taskfile.cmd" @('board')
+          if (-not ($listing -match 'smoke test')) { throw "Task missing from board output: $listing" }
 
           $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
           if (($userPath -split ';') -notcontains $dir) { throw "$dir was not added to the user PATH" }

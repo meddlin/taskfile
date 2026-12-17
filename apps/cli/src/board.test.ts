@@ -10,7 +10,6 @@ function makeTask(overrides: Partial<Task> = {}): Task {
     done: false,
     parentId: null,
     priority: false,
-    listId: 1,
     status: "backlog",
     type: null,
     createdAt: "",

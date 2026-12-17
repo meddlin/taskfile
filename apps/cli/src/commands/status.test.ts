@@ -6,7 +6,7 @@ import { setItemStatus } from "./status.js";
 import { showBoard } from "./board.js";
 import { addItem } from "./add.js";
 import { DatabaseSync } from "node:sqlite";
-import { addTask, getDefaultListId, loadTasks } from "../store.js";
+import { addTask, loadBoardTasks } from "../store.js";
 
 describe("status and board commands", () => {
   let tempHome: string;
@@ -32,7 +32,7 @@ describe("status and board commands", () => {
 
     setItemStatus(1, "in progress");
 
-    expect(loadTasks(getDefaultListId())[0]!.status).toBe("in-progress");
+    expect(loadBoardTasks()[0]!.status).toBe("in-progress");
     expect(logSpy).toHaveBeenCalledWith("Moved task #1 to In progress: Buy milk");
   });
 
@@ -44,7 +44,7 @@ describe("status and board commands", () => {
 
     expect(errorSpy).toHaveBeenCalledWith('Unknown status "blocked". Use one of: backlog, todo, in-progress, done.');
     expect(process.exitCode).toBe(1);
-    expect(loadTasks(getDefaultListId())[0]!.status).toBe("backlog");
+    expect(loadBoardTasks()[0]!.status).toBe("backlog");
   });
 
   it("reports a missing task", () => {
@@ -68,8 +68,8 @@ describe("status and board commands", () => {
     addItem("Buy milk");
     addItem("Walk the dog");
     setItemStatus(2, "done");
-    const parent = loadTasks(getDefaultListId())[0]!;
-    addTask(parent.listId, "Check the date", parent.id);
+    const parent = loadBoardTasks()[0]!;
+    addTask("Check the date", parent.id);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     showBoard();
@@ -91,9 +91,10 @@ describe("status and board commands", () => {
     addItem("Plain task");
     setItemStatus(1, "todo");
     const raw = new DatabaseSync(path.join(tempHome, ".taskfile", "tasks.db"));
+    // The first (and only) list of a fresh database has id 1.
     raw
-      .prepare("INSERT INTO tasks (text, done, createdAt, listId, status, type) VALUES ('Launch v2', 0, '', ?, 'backlog', 'epic')")
-      .run(getDefaultListId());
+      .prepare("INSERT INTO tasks (text, done, createdAt, listId, status, type) VALUES ('Launch v2', 0, '', 1, 'backlog', 'epic')")
+      .run();
     raw.close();
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 

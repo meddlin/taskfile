@@ -1,5 +1,5 @@
 import { STATUS_LABELS } from "../board.js";
-import { getTask, loadLists, loadSubTasks } from "../store.js";
+import { getTask, loadSubTasks } from "../store.js";
 
 // Prints one task in full: title, where it sits, its description and its sub-items.
 export function showItem(id: number): void {
@@ -11,9 +11,8 @@ export function showItem(id: number): void {
     return;
   }
 
-  const list = loadLists().find((candidate) => candidate.id === task.listId);
   console.log(`#${task.id} ${task.text}${task.priority ? " ★" : ""}`);
-  console.log(`Status: ${STATUS_LABELS[task.status]} · List: ${list?.name ?? "?"}`);
+  console.log(`Status: ${STATUS_LABELS[task.status]}`);
   if (task.parentId !== null) {
     console.log(`Sub-item of #${task.parentId}`);
   }

@@ -1,9 +1,10 @@
 import type { ReactElement } from "react";
 import { Box, Text } from "ink";
 import { theme } from "./theme.js";
-import type { List } from "../store.js";
 
-export type Page = { type: "list"; listId: number } | { type: "board" } | { type: "settings" };
+export type Page = "board" | "settings";
+
+export const PAGES: readonly Page[] = ["board", "settings"];
 
 function NavRow({ label, active, contentWidth }: { label: string; active: boolean; contentWidth: number }): ReactElement {
   const truncated = label.length > contentWidth ? `${label.slice(0, Math.max(contentWidth - 1, 0))}…` : label;
@@ -17,12 +18,10 @@ function NavRow({ label, active, contentWidth }: { label: string; active: boolea
 
 export function Sidebar({
   width,
-  lists,
   activePage,
   focused,
 }: {
   width: number;
-  lists: List[];
   activePage: Page;
   focused: boolean;
 }): ReactElement {
@@ -39,17 +38,9 @@ export function Sidebar({
       borderBottom={false}
       borderLeft={false}
     >
-      <NavRow label="Board" active={activePage.type === "board"} contentWidth={contentWidth} />
-      {lists.map((list) => (
-        <NavRow
-          key={list.id}
-          label={list.name}
-          active={activePage.type === "list" && activePage.listId === list.id}
-          contentWidth={contentWidth}
-        />
-      ))}
+      <NavRow label="Board" active={activePage === "board"} contentWidth={contentWidth} />
       <Box flexGrow={1} />
-      <NavRow label="Settings" active={activePage.type === "settings"} contentWidth={contentWidth} />
+      <NavRow label="Settings" active={activePage === "settings"} contentWidth={contentWidth} />
     </Box>
   );
 }
