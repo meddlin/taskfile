@@ -144,7 +144,9 @@ export function loadSnapshotDetail(id: number): SnapshotDetail | undefined {
       parentId: row.parentSnapshotTaskId,
       priority: !!row.priority,
       listId: row.snapshotListId,
+      // Snapshots record the checklist, not the board, so they keep no column or card type.
       status: null,
+      type: null,
       createdAt: row.createdAt,
     }));
 

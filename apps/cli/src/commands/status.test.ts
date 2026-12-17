@@ -5,6 +5,7 @@ import * as path from "path";
 import { setItemStatus } from "./status.js";
 import { showBoard } from "./board.js";
 import { addItem } from "./add.js";
+import { DatabaseSync } from "node:sqlite";
 import { getDefaultListId, loadTasks } from "../store.js";
 
 describe("status and board commands", () => {
@@ -95,5 +96,21 @@ describe("status and board commands", () => {
       "DONE (1)",
       "  #2 Walk the dog",
     ]);
+  });
+
+  it("tags epics, stories and issues (made on the web board) with their type", () => {
+    addItem("Plain task");
+    setItemStatus(1, "todo");
+    const raw = new DatabaseSync(path.join(tempHome, ".taskfile", "tasks.db"));
+    raw
+      .prepare("INSERT INTO tasks (text, done, createdAt, listId, status, type) VALUES ('Launch v2', 0, '', ?, 'backlog', 'epic')")
+      .run(getDefaultListId());
+    raw.close();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    showBoard();
+
+    expect(logSpy.mock.calls.map((call) => call[0])).toContain("  #2 EPIC Launch v2");
+    expect(logSpy.mock.calls.map((call) => call[0])).toContain("  #1 Plain task");
   });
 });

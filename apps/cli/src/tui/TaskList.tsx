@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { Box, Text } from "ink";
 import { STATUS_LABELS } from "../board.js";
+import { labelTask, taskDepths } from "../hierarchy.js";
 import type { Task } from "../store.js";
 
 const TWINKLE_FRAMES = ["yellow", "yellowBright", "white", "yellowBright"] as const;
@@ -18,15 +19,16 @@ export function TaskList({ tasks, selectedIndex }: { tasks: Task[]; selectedInde
     return <Text dimColor>No tasks yet. Press a to add one.</Text>;
   }
 
+  const depths = taskDepths(tasks);
+
   return (
     <Box flexDirection="column">
       {tasks.map((task, index) => {
         const marker = task.done ? "[x]" : "[ ]";
         const selected = index === selectedIndex;
-        const label =
-          task.parentId !== null
-            ? `  - ${marker} #${task.id} ${task.text}`
-            : `${marker} #${task.id} ${task.text}`;
+        const depth = depths.get(task.id) ?? 0;
+        const text = `${marker} #${task.id} ${labelTask(task)}`;
+        const label = depth > 0 ? `${"  ".repeat(depth)}- ${text}` : text;
         return (
           <Box key={task.id}>
             <Text color={task.priority ? TWINKLE_FRAMES[tick] : undefined}>{task.priority ? "*" : " "}</Text>

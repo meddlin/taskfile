@@ -3,7 +3,7 @@ import { groupByStatus, parseStatus, stepStatus } from "./board.js";
 import type { Task } from "./store.js";
 
 function makeTask(overrides: Partial<Task> = {}): Task {
-  return { id: 1, text: "task", done: false, parentId: null, priority: false, listId: 1, status: null, createdAt: "", ...overrides };
+  return { id: 1, text: "task", done: false, parentId: null, priority: false, listId: 1, status: null, type: null, createdAt: "", ...overrides };
 }
 
 describe("parseStatus", () => {

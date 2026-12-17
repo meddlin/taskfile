@@ -1,4 +1,5 @@
 import { STATUS_LABELS, TASK_STATUSES, groupByStatus } from "../board.js";
+import { labelTask } from "../hierarchy.js";
 import { loadBoardTasks } from "../store.js";
 
 export function showBoard(): void {
@@ -14,7 +15,7 @@ export function showBoard(): void {
     if (index > 0) console.log("");
     console.log(`${STATUS_LABELS[status].toUpperCase()} (${columns[status].length})`);
     for (const task of columns[status]) {
-      console.log(`  #${task.id} ${task.text}`);
+      console.log(`  #${task.id} ${labelTask(task)}`);
     }
   });
 }

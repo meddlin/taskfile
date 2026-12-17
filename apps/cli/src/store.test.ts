@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
+  addCard,
   addTask,
   computeProgress,
   createList,
@@ -12,6 +13,7 @@ import {
   hasSubItems,
   loadLists,
   loadBoardTasks,
+  loadCardParents,
   loadTasks,
   moveToBoard,
   removeTask,
@@ -23,7 +25,7 @@ import {
 } from "./store.js";
 
 function makeTask(overrides: Partial<Task> = {}): Task {
-  return { id: 1, text: "task", done: false, parentId: null, priority: false, listId: 1, status: null, createdAt: "", ...overrides };
+  return { id: 1, text: "task", done: false, parentId: null, priority: false, listId: 1, status: null, type: null, createdAt: "", ...overrides };
 }
 
 describe("store", () => {
@@ -388,6 +390,137 @@ describe("store", () => {
   });
 });
 
+// Epics, stories and issues are created by the web app's board, which writes the same tables. The
+// CLI must read their type and apply the parent/child rules at every level.
+describe("cards created by the web app", () => {
+  let tempHome: string;
+  let originalHome: string | undefined;
+  let listId: number;
+
+  beforeEach(() => {
+    originalHome = process.env.HOME;
+    tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "taskfile-test-"));
+    process.env.HOME = tempHome;
+    listId = getDefaultListId();
+  });
+
+  afterEach(() => {
+    process.env.HOME = originalHome;
+    fs.rmSync(tempHome, { recursive: true, force: true });
+  });
+
+  function addCard(type: string, parentId: number | null, text: string = type): number {
+    const raw = new DatabaseSync(path.join(tempHome, ".taskfile", "tasks.db"));
+    const info = raw
+      .prepare("INSERT INTO tasks (text, done, createdAt, parentId, listId, status, type) VALUES (?, 0, '', ?, ?, 'backlog', ?)")
+      .run(text, parentId, listId, type);
+    raw.close();
+    return Number(info.lastInsertRowid);
+  }
+
+  it("reads each card's type and lists epics, then their stories, then each story's issues", () => {
+    const epicA = addCard("epic", null, "A");
+    const epicB = addCard("epic", null, "B");
+    const storyB = addCard("story", epicB, "B.1");
+    const storyA = addCard("story", epicA, "A.1");
+    addCard("issue", storyA, "A.1.a");
+    addCard("issue", storyB, "B.1.a");
+    addTask(listId, "plain");
+
+    expect(loadTasks(listId).map((t) => [t.text, t.type])).toEqual([
+      ["A", "epic"],
+      ["A.1", "story"],
+      ["A.1.a", "issue"],
+      ["B", "epic"],
+      ["B.1", "story"],
+      ["B.1.a", "issue"],
+      ["plain", null],
+    ]);
+  });
+
+  it("won't complete or delete a story with an open issue, and reopening the issue reopens story and epic", () => {
+    const epic = addCard("epic", null);
+    const story = addCard("story", epic);
+    const issue = addCard("issue", story);
+
+    expect(toggleTask(story)).toMatchObject({ status: "blocked" });
+    expect(setStatus(story, "done")).toMatchObject({ status: "blocked" });
+    expect(removeTask(story)).toMatchObject({ status: "blocked" });
+
+    setStatus(issue, "done");
+    setStatus(story, "done");
+    setStatus(epic, "done");
+    toggleTask(issue);
+
+    const byId = new Map(loadBoardTasks().map((t) => [t.id, t]));
+    expect(byId.get(story)).toMatchObject({ done: false, status: "todo" });
+    expect(byId.get(epic)).toMatchObject({ done: false, status: "todo" });
+  });
+});
+
+// The TUI board creates cards with the CLI's own addCard, which must follow the web app's rules.
+describe("addCard", () => {
+  let tempHome: string;
+  let originalHome: string | undefined;
+  let listId: number;
+
+  beforeEach(() => {
+    originalHome = process.env.HOME;
+    tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "taskfile-test-"));
+    process.env.HOME = tempHome;
+    listId = getDefaultListId();
+  });
+
+  afterEach(() => {
+    process.env.HOME = originalHome;
+    fs.rmSync(tempHome, { recursive: true, force: true });
+  });
+
+  function card(type: "epic" | "story" | "issue", parentId: number | null = null, listIdOverride = listId): Task {
+    const result = addCard({ text: ` ${type} `, type, parentId, listId: listIdOverride, status: "backlog" });
+    if (result.status !== "ok") throw new Error(JSON.stringify(result));
+    return result.task;
+  }
+
+  it("puts a card on the board in its parent's list, and offers epics and stories as parents", () => {
+    const work = createList("Work");
+    const epic = card("epic", null, work.id);
+    const story = card("story", epic.id, listId);
+
+    expect(epic).toMatchObject({ text: "epic", type: "epic", status: "backlog", listId: work.id });
+    expect(story).toMatchObject({ type: "story", parentId: epic.id, listId: work.id });
+    expect(loadCardParents().map((t) => t.id)).toEqual([epic.id, story.id]);
+  });
+
+  it("only lets a story sit under an epic and an issue under a story", () => {
+    const epic = card("epic");
+    const story = card("story", epic.id);
+    const add = (type: "epic" | "story" | "issue", parentId: number) =>
+      addCard({ text: "x", type, parentId, listId, status: "backlog" });
+
+    expect(add("issue", epic.id)).toEqual({ status: "blocked", reason: "An issue can only sit under a story." });
+    expect(add("story", story.id)).toEqual({ status: "blocked", reason: "A story can only sit under an epic." });
+    expect(add("epic", epic.id)).toMatchObject({ status: "blocked" });
+    expect(add("issue", 9999)).toEqual({ status: "not-found" });
+    expect(addCard({ text: "  ", type: "issue", parentId: null, listId, status: "backlog" })).toMatchObject({ status: "blocked" });
+  });
+
+  it("reopens a completed story and its epic when an issue is added under it", () => {
+    const epic = card("epic");
+    const story = card("story", epic.id);
+    setStatus(story.id, "done");
+    setStatus(epic.id, "done");
+
+    card("issue", story.id);
+
+    expect(loadBoardTasks().map((t) => [t.type, t.status, t.done])).toEqual([
+      ["epic", "todo", false],
+      ["story", "todo", false],
+      ["issue", "backlog", false],
+    ]);
+  });
+});
+
 describe("schema migration", () => {
   let tempHome: string;
   let originalHome: string | undefined;
@@ -427,6 +560,8 @@ describe("schema migration", () => {
     expect(lists).toHaveLength(1);
     expect(lists[0]?.name).toBe("Todos");
     expect(loadTasks(lists[0]!.id).map((t) => t.text)).toEqual(["Pre-existing task"]);
+    // The card type column is added too; old tasks are plain (untyped).
+    expect(loadTasks(lists[0]!.id)[0]?.type).toBeNull();
   });
 });
 

@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { TaskStatus } from "./board";
 import type { DataLocation } from "./data-location";
-import type { List, Task } from "./store";
+import type { List, NewCard, Task } from "./store";
 
 // Handlers import the store lazily so node:sqlite never reaches the client bundle.
 async function store() {
@@ -43,7 +43,7 @@ export const addSubTask = createServerFn({ method: "POST" })
   .validator((data: { parentId: number; text: string }) => data)
   .handler(async ({ data }): Promise<ActionResult> => toResult((await store()).addSubTask(data.parentId, data.text)));
 
-export const toggleTask =createServerFn({ method: "POST" })
+export const toggleTask = createServerFn({ method: "POST" })
   .validator((data: { id: number }) => data)
   .handler(async ({ data }): Promise<ActionResult> => toResult((await store()).toggleTask(data.id)));
 
@@ -58,12 +58,18 @@ export const createList = createServerFn({ method: "POST" })
 export interface StatusBoard {
   lists: List[];
   tasks: Task[];
+  // Every epic and story, on the board or not: parents for new cards and for card breadcrumbs.
+  parents: Task[];
 }
 
 export const getStatusBoard = createServerFn({ method: "GET" }).handler(async (): Promise<StatusBoard> => {
   const s = await store();
-  return { lists: s.loadLists(), tasks: s.loadBoardTasks() };
+  return { lists: s.loadLists(), tasks: s.loadBoardTasks(), parents: s.loadCardParents() };
 });
+
+export const addCard = createServerFn({ method: "POST" })
+  .validator((data: NewCard) => data)
+  .handler(async ({ data }): Promise<ActionResult> => toResult((await store()).addCard(data)));
 
 export const setTaskStatus = createServerFn({ method: "POST" })
   .validator((data: { id: number; status: TaskStatus | null }) => data)

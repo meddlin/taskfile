@@ -5,7 +5,7 @@ import * as path from "path";
 import { PNG } from "pngjs";
 import { render } from "ink-testing-library";
 import { App } from "./App.js";
-import { addTask, createList, getDefaultListId, loadLists, loadTasks, setStatus, toggleTask } from "../store.js";
+import { addCard, addTask, createList, getDefaultListId, loadBoardTasks, loadLists, loadTasks, setStatus, toggleTask } from "../store.js";
 import { loadSettings, saveSettings } from "../settings.js";
 import { captureSnapshot, listSnapshots } from "../snapshots.js";
 
@@ -1049,6 +1049,86 @@ describe("App", () => {
       expect(lastFrame()).toContain("[Done]");
 
       unmount();
+    });
+
+    describe("new card", () => {
+      it("a opens the form; the type is picked with ←/→ and the card lands in the selected column", async () => {
+        const { stdin, lastFrame, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("\t"); // Todos -> Board
+        await delay();
+        stdin.write("]"); // select To-do
+        await delay();
+        stdin.write("a");
+        await delay();
+        expect(lastFrame()).toContain("New card in To-do");
+
+        stdin.write("\x1B[C"); // Right: issue -> epic (wraps)
+        await delay();
+        stdin.write("\r"); // Enter on the type row moves to the title
+        await delay();
+        stdin.write("Launch v2");
+        await delay();
+        stdin.write("\r");
+        await delay();
+
+        expect(loadBoardTasks()).toMatchObject([{ text: "Launch v2", type: "epic", status: "todo", parentId: null }]);
+        expect(lastFrame()).not.toContain("New card in");
+        expect(lastFrame()).toContain("#1 EPIC Launch v2");
+
+        unmount();
+      });
+
+      it("with an epic selected, starts as a story under that epic", async () => {
+        addCard({ text: "Launch v2", type: "epic", parentId: null, listId: getDefaultListId(), status: "backlog" });
+
+        const { stdin, lastFrame, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("\t"); // Todos -> Board
+        await delay();
+        stdin.write("a");
+        await delay();
+        expect(lastFrame()).toContain("‹ #1 Launch v2 ›");
+
+        stdin.write("\t"); // Type -> Title
+        await delay();
+        stdin.write("Signup flow");
+        await delay();
+        stdin.write("\r");
+        await delay();
+
+        expect(loadBoardTasks()[1]).toMatchObject({ text: "Signup flow", type: "story", parentId: 1, status: "backlog" });
+
+        unmount();
+      });
+
+      it("keeps keys typed into the title out of the board and nav, and esc cancels", async () => {
+        const { stdin, lastFrame, unmount } = render(<App />);
+        await delay();
+
+        stdin.write("\t"); // Todos -> Board
+        await delay();
+        stdin.write("a");
+        await delay();
+        stdin.write("\t"); // Type -> Title
+        await delay();
+        stdin.write("q"); // would quit the board
+        await delay();
+        stdin.write("h"); // would open snapshots
+        await delay();
+        expect(lastFrame()).toContain("New card in Backlog");
+        expect(lastFrame()).not.toContain("Snapshots");
+
+        stdin.write("\x1B"); // Esc
+        await delay();
+
+        expect(lastFrame()).not.toContain("New card in");
+        expect(loadBoardTasks()).toEqual([]);
+
+        unmount();
+      });
     });
   });
 });

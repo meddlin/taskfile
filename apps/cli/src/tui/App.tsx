@@ -329,6 +329,7 @@ export function App({ graphics = "none" }: { graphics?: GraphicsSupport } = {}):
         visible={!viewingSnapshot && mode === "normal" && page.type === "board"}
         active={!viewingSnapshot && mode === "normal" && page.type === "board" && focus === "content"}
         setMessage={setMessage}
+        onNavLockChange={setNavLocked}
         onHintChange={setHint}
       />
       <SettingsPage

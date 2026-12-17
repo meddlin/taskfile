@@ -199,4 +199,120 @@ describe("TaskStore", () => {
       expect(store.loadTasks(list!.id).map((t) => t.done)).toEqual([false, false]);
     });
   });
+
+  // Epics, stories and issues are created on the board; they reuse parentId, so the sub-item rules
+  // (no completing or deleting a parent with open children) apply at every level.
+  describe("cards", () => {
+    function card(type: "epic" | "story" | "issue", parentId: number | null = null, text: string = type) {
+      const [list] = store.loadLists();
+      return ok(store.addCard({ text, type, parentId, listId: list!.id, status: "backlog" }));
+    }
+
+    it("creates a card in the chosen column, in its parent's list rather than the one passed", () => {
+      const work = ok(store.createList("Work"));
+      const [todos] = store.loadLists();
+      const epic = ok(store.addCard({ text: " Launch ", type: "epic", parentId: null, listId: work.id, status: "todo" }));
+      const story = ok(store.addCard({ text: "Signup", type: "story", parentId: epic.id, listId: todos!.id, status: "in-progress" }));
+
+      expect(epic).toMatchObject({ text: "Launch", type: "epic", status: "todo", listId: work.id, done: false });
+      expect(story).toMatchObject({ type: "story", parentId: epic.id, status: "in-progress", listId: work.id });
+      expect(store.loadBoardTasks().map((t) => t.id)).toEqual([epic.id, story.id]);
+      expect(store.loadCardParents().map((t) => t.type)).toEqual(["epic", "story"]);
+    });
+
+    it("only lets a story sit under an epic and an issue under a story", () => {
+      const [list] = store.loadLists();
+      const epic = card("epic");
+      const story = card("story", epic.id);
+      const issue = card("issue", story.id);
+      const plain = ok(store.addTask(list!.id, "plain"));
+      const add = (type: "epic" | "story" | "issue", parentId: number) =>
+        store.addCard({ text: "x", type, parentId, listId: list!.id, status: "backlog" });
+
+      expect(add("issue", epic.id)).toEqual({ status: "blocked", reason: "An issue can only sit under a story." });
+      expect(add("story", issue.id)).toEqual({ status: "blocked", reason: "A story can only sit under an epic." });
+      expect(add("story", plain.id)).toMatchObject({ status: "blocked" });
+      expect(add("epic", epic.id)).toMatchObject({ status: "blocked" });
+      expect(add("issue", 9999)).toEqual({ status: "not-found" });
+      expect(store.loadBoardTasks()).toHaveLength(3);
+    });
+
+    it("rejects a blank title, an unknown type or column, and an unknown list", () => {
+      const [list] = store.loadLists();
+      const base = { text: "x", type: "issue" as const, parentId: null, listId: list!.id, status: "backlog" as const };
+      // Server functions pass input straight through, so the store checks the values itself.
+      expect(store.addCard({ ...base, text: "  " })).toMatchObject({ status: "blocked" });
+      expect(store.addCard({ ...base, type: "bug" as never })).toMatchObject({ status: "blocked" });
+      expect(store.addCard({ ...base, status: "later" as never })).toMatchObject({ status: "blocked" });
+      expect(store.addCard({ ...base, listId: 9999 })).toEqual({ status: "not-found" });
+    });
+
+    it("won't complete a story or epic with open children, and reopening an issue reopens the whole chain", () => {
+      const epic = card("epic");
+      const story = card("story", epic.id);
+      const issue = card("issue", story.id);
+
+      expect(store.setStatus(story.id, "done")).toMatchObject({ status: "blocked" });
+      expect(store.toggleTask(story.id)).toMatchObject({ status: "blocked" });
+      ok(store.setStatus(issue.id, "done"));
+      ok(store.setStatus(story.id, "done"));
+      ok(store.setStatus(epic.id, "done"));
+
+      ok(store.setStatus(issue.id, "in-progress"));
+      const byId = new Map(store.loadBoardTasks().map((t) => [t.id, t]));
+      expect(byId.get(story.id)).toMatchObject({ done: false, status: "todo" });
+      expect(byId.get(epic.id)).toMatchObject({ done: false, status: "todo" });
+    });
+
+    it("reopens a completed story and its epic when a new issue is added under it", () => {
+      const epic = card("epic");
+      const story = card("story", epic.id);
+      ok(store.setStatus(story.id, "done"));
+      ok(store.setStatus(epic.id, "done"));
+
+      card("issue", story.id);
+
+      expect(store.loadBoardTasks().map((t) => t.status)).toEqual(["todo", "todo", "backlog"]);
+    });
+
+    it("won't delete a story that still has issues", () => {
+      const story = card("story");
+      const issue = card("issue", story.id);
+      expect(store.removeTask(story.id)).toMatchObject({ status: "blocked" });
+      ok(store.removeTask(issue.id));
+      ok(store.removeTask(story.id));
+    });
+
+    it("lists each epic followed by its stories, each story followed by its issues", () => {
+      const [list] = store.loadLists();
+      const epicA = card("epic", null, "A");
+      const epicB = card("epic", null, "B");
+      const storyB = card("story", epicB.id, "B.1");
+      const storyA = card("story", epicA.id, "A.1");
+      card("issue", storyA.id, "A.1.a");
+      card("issue", storyB.id, "B.1.a");
+
+      expect(store.loadTasks(list!.id).map((t) => t.text)).toEqual(["A", "A.1", "A.1.a", "B", "B.1", "B.1.a"]);
+    });
+  });
+
+  it("adds the type column to a database made before card types", () => {
+    store.close();
+    const legacyFile = path.join(dir, "legacy.db");
+    const raw = new DatabaseSync(legacyFile);
+    raw.exec(`
+      CREATE TABLE lists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, createdAt TEXT NOT NULL);
+      CREATE TABLE tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+        createdAt TEXT NOT NULL, parentId INTEGER, priority INTEGER NOT NULL DEFAULT 0, listId INTEGER, status TEXT
+      );
+      INSERT INTO lists (name, createdAt) VALUES ('Todos', '');
+      INSERT INTO tasks (text, createdAt, listId, status) VALUES ('old', '', 1, 'todo');
+    `);
+    raw.close();
+
+    store = new TaskStore(legacyFile);
+    expect(store.loadBoardTasks()).toMatchObject([{ text: "old", type: null }]);
+    expect(ok(store.addCard({ text: "new", type: "epic", parentId: null, listId: 1, status: "backlog" })).type).toBe("epic");
+  });
 });

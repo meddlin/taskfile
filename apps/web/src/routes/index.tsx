@@ -1,8 +1,10 @@
 import { startTransition, useEffect, useOptimistic, useRef, useState, type FormEvent } from "react";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { PageNav } from "~/components/PageNav";
+import { TypeBadge } from "~/components/type-badge";
 import { cn } from "~/lib/utils";
 import { STATUS_LABELS, stepStatus } from "~/server/board";
+import { taskDepths } from "~/server/hierarchy";
 import {
   addSubTask,
   addTask,
@@ -206,6 +208,7 @@ function TasksPage() {
   });
 
   const done = tasks.filter((t) => t.done).length;
+  const depths = taskDepths(tasks);
 
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-5 px-4 py-6 sm:px-8 sm:py-10">
@@ -297,7 +300,8 @@ function TasksPage() {
                   className={cn(
                     "animate-row-in flex items-center gap-2 px-1 py-1 transition-colors duration-100",
                     isSelected && "bg-highlight",
-                    task.parentId !== null && "pl-7",
+                    depths.get(task.id) === 1 && "pl-7",
+                    (depths.get(task.id) ?? 0) >= 2 && "pl-13",
                   )}
                 >
                   <span aria-hidden className={cn("w-3 text-accent", !isSelected && "invisible")}>
@@ -327,6 +331,7 @@ function TasksPage() {
                         ★{" "}
                       </span>
                     )}
+                    {task.type && <TypeBadge type={task.type} />}
                     {task.text}
                   </span>
                   {task.parentId === null && (

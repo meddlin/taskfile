@@ -1,9 +1,11 @@
-import { startTransition, useEffect, useOptimistic, useState } from "react";
+import { startTransition, useEffect, useOptimistic, useRef, useState, type FormEvent } from "react";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { PageNav } from "~/components/PageNav";
+import { TypeBadge } from "~/components/type-badge";
 import { cn } from "~/lib/utils";
 import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus, type TaskStatus } from "~/server/board";
-import { getStatusBoard, sendToBoard, setTaskStatus, type ActionResult } from "~/server/functions";
+import { addCard, getStatusBoard, setTaskStatus, type ActionResult } from "~/server/functions";
+import { PARENT_TYPE, TASK_TYPES, TYPE_LABELS, type TaskType } from "~/server/hierarchy";
 import type { Task } from "~/server/store";
 
 export const Route = createFileRoute("/board")({
@@ -23,11 +25,14 @@ function applyChange(tasks: Task[], { id, status }: Change): Task[] {
 }
 
 function isTyping(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && (target.tagName === "INPUT" || target.isContentEditable);
+  return (
+    target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "SELECT" || target.isContentEditable)
+  );
 }
 
+
 function BoardPage() {
-  const { lists, tasks: serverTasks } = Route.useLoaderData();
+  const { lists, tasks: serverTasks, parents } = Route.useLoaderData();
   const router = useRouter();
   const [tasks, change] = useOptimistic(serverTasks, applyChange);
   const [error, setError] = useState<string | null>(null);
@@ -37,12 +42,42 @@ function BoardPage() {
   const [dragId, setDragId] = useState<number | null>(null);
   const [overStatus, setOverStatus] = useState<TaskStatus | null>(null);
   const [overRemove, setOverRemove] = useState(false);
+  // New card form: what kind of card, its title, its parent (epic or story) and, without a
+  // parent, the list it joins. It lands in the selected column.
+  const [cardType, setCardType] = useState<TaskType>("issue");
+  const [cardText, setCardText] = useState("");
+  const [cardParentId, setCardParentId] = useState<number | null>(null);
+  const [cardListId, setCardListId] = useState(lists[0]!.id);
+  const cardInput = useRef<HTMLInputElement>(null);
 
   const columns = groupByStatus(tasks);
   const listName = (id: number) => lists.find((l) => l.id === id)?.name ?? "?";
   const column = columns[TASK_STATUSES[col]!];
   const cursor = Math.min(row, Math.max(column.length - 1, 0));
   const current = column[cursor];
+  const byId = new Map([...parents, ...tasks].map((t) => [t.id, t]));
+  const parentType = PARENT_TYPE[cardType];
+  const parentOptions = parentType === null ? [] : parents.filter((p) => p.type === parentType);
+  const targetStatus = TASK_STATUSES[col]!;
+
+  function pickType(type: TaskType) {
+    setCardType(type);
+    // A parent chosen for another type no longer fits.
+    if (!parents.some((p) => p.id === cardParentId && p.type === PARENT_TYPE[type])) setCardParentId(null);
+  }
+
+  async function onAddCard(e: FormEvent) {
+    e.preventDefault();
+    const result = await addCard({
+      data: { text: cardText, type: cardType, parentId: cardParentId, listId: cardListId, status: targetStatus },
+    });
+    setError(result.error ?? null);
+    if (result.error) return;
+    setCardText("");
+    // New cards sort last in their column; put the cursor on it.
+    setRow(Number.MAX_SAFE_INTEGER);
+    await router.invalidate();
+  }
 
   function move(task: Task, status: TaskStatus | null) {
     if (status === task.status) return;
@@ -63,7 +98,11 @@ function BoardPage() {
   // Keyboard layer, mirroring the TUI's board page: [ ] pick a column, , . move a card, r removes it.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isTyping(e.target)) {
+        if (e.key === "Escape") (e.target as HTMLElement).blur();
+        return;
+      }
       switch (e.key) {
         case "j":
         case "ArrowDown":
@@ -94,6 +133,10 @@ function BoardPage() {
         case "r":
           if (current) move(current, null);
           break;
+        case "a":
+        case "/":
+          cardInput.current?.focus();
+          break;
         default:
           return;
       }
@@ -119,8 +162,83 @@ function BoardPage() {
         </p>
       )}
 
+      <form onSubmit={onAddCard} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-border py-2">
+        <span aria-hidden className="text-accent">
+          &gt;
+        </span>
+        <fieldset className="flex gap-1">
+          <legend className="sr-only">Card type</legend>
+          {TASK_TYPES.map((type) => (
+            <label
+              key={type}
+              className={cn(
+                "cursor-pointer px-1 transition-colors duration-150 has-[:focus-visible]:outline-1 has-[:focus-visible]:outline-accent has-[:focus-visible]:outline-dashed",
+                cardType === type ? "bg-highlight text-accent" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <input
+                type="radio"
+                name="card-type"
+                value={type}
+                checked={cardType === type}
+                onChange={() => pickType(type)}
+                className="sr-only"
+              />
+              {cardType === type ? `[${type}]` : ` ${type} `}
+            </label>
+          ))}
+        </fieldset>
+        <input
+          ref={cardInput}
+          aria-label={`New ${TYPE_LABELS[cardType].toLowerCase()} title`}
+          placeholder={`new ${cardType} in ${STATUS_LABELS[targetStatus]}…`}
+          autoComplete="off"
+          value={cardText}
+          onChange={(e) => setCardText(e.target.value)}
+          className="min-w-48 flex-1 bg-transparent caret-accent outline-none placeholder:text-muted-foreground"
+        />
+        {parentType !== null && (
+          <label className="flex items-center gap-1 text-muted-foreground">
+            under
+            <select
+              aria-label={`Parent ${parentType}`}
+              value={cardParentId ?? ""}
+              onChange={(e) => setCardParentId(e.target.value === "" ? null : Number(e.target.value))}
+              className="max-w-48 cursor-pointer border-b border-border bg-transparent text-foreground outline-none focus:border-accent"
+            >
+              <option value="" className="bg-background">
+                no {parentType}
+              </option>
+              {parentOptions.map((p) => (
+                <option key={p.id} value={p.id} className="bg-background">
+                  #{p.id} {p.text}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {cardParentId === null && lists.length > 1 && (
+          <label className="flex items-center gap-1 text-muted-foreground">
+            list
+            <select
+              aria-label="List"
+              value={cardListId}
+              onChange={(e) => setCardListId(Number(e.target.value))}
+              className="max-w-32 cursor-pointer border-b border-border bg-transparent text-foreground outline-none focus:border-accent"
+            >
+              {lists.map((l) => (
+                <option key={l.id} value={l.id} className="bg-background">
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <kbd className="hidden text-muted-foreground sm:inline">{cardText.trim() ? "↵ add" : "a"}</kbd>
+      </form>
+
       {tasks.length === 0 && (
-        <p className="text-muted-foreground">-- nothing on the board; press m on a task to send it here --</p>
+        <p className="text-muted-foreground">-- nothing on the board; add a card above, or press m on a task to send it here --</p>
       )}
 
       <div className="grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
@@ -150,8 +268,12 @@ function BoardPage() {
             )}
           >
             <h2
+              onClick={() => {
+                setCol(c);
+                setRow(0);
+              }}
               className={cn(
-                "flex justify-between border-b pb-1 transition-colors duration-150",
+                "flex cursor-pointer justify-between border-b pb-1 transition-colors duration-150",
                 c === col ? "border-accent text-accent" : "border-border text-muted-foreground",
               )}
             >
@@ -161,6 +283,7 @@ function BoardPage() {
             <ul className="flex flex-col">
               {columns[status].map((task, r) => {
                 const isSelected = c === col && r === cursor;
+                const parent = task.parentId === null ? undefined : byId.get(task.parentId);
                 return (
                   <li
                     key={task.id}
@@ -192,8 +315,14 @@ function BoardPage() {
                         &gt;
                       </span>
                       {task.priority && <span className="text-accent">★ </span>}
+                      {task.type && <TypeBadge type={task.type} />}
                       {task.text}
                     </span>
+                    {parent && (
+                      <span className="truncate pl-4 text-muted-foreground" title={parent.text}>
+                        ↳ {parent.type ?? "in"} {parent.text}
+                      </span>
+                    )}
                     <span className="flex items-center justify-between pl-4 text-muted-foreground">
                       <span>{listName(task.listId)}</span>
                       <span className="flex gap-2">
@@ -265,7 +394,7 @@ function BoardPage() {
       )}
 
       <footer className="mt-auto pt-6 text-muted-foreground">
-        drag cards between columns or onto the remove bar · j/k move · [ ] column · , . move card · r remove
+        a new card · drag cards between columns or onto the remove bar · j/k move · [ ] column · , . move card · r remove
       </footer>
     </main>
   );

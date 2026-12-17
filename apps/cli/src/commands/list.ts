@@ -1,3 +1,4 @@
+import { labelTask } from "../hierarchy.js";
 import { getDefaultListId, loadTasks } from "../store.js";
 
 export function listItems(): void {
@@ -10,6 +11,6 @@ export function listItems(): void {
 
   for (const task of tasks) {
     const marker = task.done ? "[x]" : "[ ]";
-    console.log(`${marker} #${task.id} ${task.text}`);
+    console.log(`${marker} #${task.id} ${labelTask(task)}`);
   }
 }

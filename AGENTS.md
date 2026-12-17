@@ -61,7 +61,17 @@ on the board); the `done` column and the done checkbox are kept in sync by `stor
 (`setStatus`, `moveToBoard`, `toggleTask`). CLI: `taskfile status <id> <status|none>` and
 `taskfile board`. TUI: `m` sends the selected todo to the board, `t` cycles its status, and the
 "Board" sidebar page (`BoardPage.tsx`, all lists combined) uses `[`/`]` to pick a column, `,`/`.` to
-move a card, and `r` to take it off the board.
+move a card, `a` to create a card, and `r` to take it off the board.
+
+Board cards can be typed as an epic, story or issue (`tasks.type`, null for plain tasks; types and
+helpers in `hierarchy.ts`, mirrored in `apps/cli/src` and `apps/web/src/server`). The hierarchy
+reuses `parentId`: a story may sit under an epic and an issue under a story, and the sub-item rules
+apply at every level (no completing or deleting a parent with open children; reopening a child
+reopens its ancestors). Typed cards are created on either board with `addCard` (in both stores):
+pick the type, optionally a parent, and the card lands in the selected column, in the parent's list.
+Web: the form above the columns. TUI: `a` opens `NewCardModal.tsx` (Tab/↑/↓ between fields, ←/→ to
+change type, parent or list); with an epic selected it starts as a story under it, with a story
+selected as an issue under it. The plain `list`/`board` commands label cards but can't create them.
 
 The Settings page can set a background image (PNG path, `src/tui/backgroundImage.ts`). `tui/index.tsx`
 probes the terminal for the kitty graphics protocol before rendering; if supported, the image is
