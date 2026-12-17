@@ -47,7 +47,7 @@ export function packageDeb(
     installedSizeKb: Math.ceil(treeSize(root) / 1024),
     maintainer: process.env.TASKFILE_DEB_MAINTAINER ?? DEFAULT_MAINTAINER,
     homepage: "https://github.com/meddlin/taskfile",
-    description: "A simple todo list CLI with an interactive terminal UI",
+    description: "A Kanban-style task board CLI with an interactive terminal UI",
   };
   mkdirSync(join(root, "DEBIAN"), { recursive: true });
   chmodSync(join(root, "DEBIAN"), 0o755);

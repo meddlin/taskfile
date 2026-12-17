@@ -14,7 +14,6 @@ import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { addItem } from "./commands/add.js";
 import { removeItem } from "./commands/remove.js";
-import { listItems } from "./commands/list.js";
 import { setItemStatus } from "./commands/status.js";
 import { showBoard } from "./commands/board.js";
 import { showItem } from "./commands/show.js";
@@ -62,13 +61,6 @@ program
   });
 
 program
-  .command("list")
-  .description("List all tasks")
-  .action(() => {
-    listItems();
-  });
-
-program
   .command("status <id> <status>")
   .description("Move a task to a board column: backlog, todo, in-progress or done")
   .action((id: string, status: string) => {
@@ -77,7 +69,7 @@ program
 
 program
   .command("board")
-  .description("Show the Kanban-style status board")
+  .description("Show the board")
   .action(() => {
     showBoard();
   });

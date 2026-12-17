@@ -214,7 +214,7 @@ before anything actually goes to the registry. `--access public` is redundant wi
 npm view @rushinglabs/taskfile version
 npm dist-tag ls @rushinglabs/taskfile
 npx @rushinglabs/taskfile@latest --version
-npx @rushinglabs/taskfile@latest list
+npx @rushinglabs/taskfile@latest board
 ```
 
 The `--version` check confirms both that the published package resolves via `npx` and that it

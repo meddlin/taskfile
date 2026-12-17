@@ -10,32 +10,15 @@ export type CardKind = TaskType | "task";
 
 export const CARD_KINDS: readonly CardKind[] = ["task", ...TASK_TYPES];
 
-export type NewCardField = "type" | "title" | "parent" | "list" | "create" | "cancel";
+export type NewCardField = "type" | "title" | "parent" | "create" | "cancel";
 
 export function parentTypeOf(kind: CardKind): TaskType | null {
   return kind === "task" ? null : PARENT_TYPE[kind];
 }
 
-// The fields Tab visits, in order. Only stories and issues have a parent. The list is a choice
-// only when the board shows every list and there's more than one, and only without a parent (a
-// card with a parent joins its parent's list).
-export function newCardFields({
-  kind,
-  parentId,
-  canPickList,
-}: {
-  kind: CardKind;
-  parentId: number | null;
-  canPickList: boolean;
-}): NewCardField[] {
-  return [
-    "type",
-    "title",
-    ...(parentTypeOf(kind) === null ? [] : (["parent"] as const)),
-    ...(parentId === null && canPickList ? (["list"] as const) : []),
-    "create",
-    "cancel",
-  ];
+// The fields Tab visits, in order. Only stories and issues have a parent.
+export function newCardFields(kind: CardKind): NewCardField[] {
+  return ["type", "title", ...(parentTypeOf(kind) === null ? [] : (["parent"] as const)), "create", "cancel"];
 }
 
 function Row({ label, focused, children }: { label: string; focused: boolean; children: ReactNode }): ReactElement {
@@ -55,7 +38,6 @@ export function NewCardModal({
   onTitleChange,
   onSubmit,
   parent,
-  listName,
   fields,
   columnLabel,
 }: {
@@ -65,7 +47,6 @@ export function NewCardModal({
   onTitleChange: (text: string) => void;
   onSubmit: () => void;
   parent: Task | undefined;
-  listName: string;
   fields: NewCardField[];
   columnLabel: string;
 }): ReactElement {
@@ -73,7 +54,7 @@ export function NewCardModal({
   return (
     <Box borderStyle="round" borderColor={theme.accent} flexDirection="column" paddingX={1}>
       <Text bold>
-        New card in {columnLabel} ({parent ? `list: ${listName}, from its parent` : `list: ${listName}`})
+        New card in {columnLabel}
       </Text>
       <Row label="Type" focused={focus === "type"}>
         {CARD_KINDS.map((candidate) => (
@@ -88,11 +69,6 @@ export function NewCardModal({
       {fields.includes("parent") && parentType !== null && (
         <Row label="Parent" focused={focus === "parent"}>
           <Text>{parent ? `‹ #${parent.id} ${parent.text} ›` : `‹ no ${parentType} ›`}</Text>
-        </Row>
-      )}
-      {fields.includes("list") && (
-        <Row label="List" focused={focus === "list"}>
-          <Text>{`‹ ${listName} ›`}</Text>
         </Row>
       )}
       <Box marginTop={1}>

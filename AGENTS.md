@@ -17,10 +17,9 @@ Ports are never hardcoded: set `PORT` to choose one, otherwise a free port is pi
 `docker-compose.yml` run it locally with `/data` bind-mounted from `./taskfile-data` (or `TASKFILE_DATA_DIR`) so tasks persist on the host; the host port comes from `TASKFILE_PORT` or Docker picks a free one.
 8080 is only the container's internal port; `listen-message.mjs` makes the startup log print the host URL instead (compose passes `TASKFILE_PORT` in as `TASKFILE_PUBLISHED_PORT`).
 
-The web app's home page (`apps/web/src/routes/index.tsx`) is the board: `?list=` filters it to one
-list and `?task=` opens a card's detail drawer (`src/components/task-drawer.tsx`), where the title
-and description save on blur or Ctrl/Cmd+Enter. The per-list checklist view is `/lists`; `/board`
-redirects to `/` for old links.
+The web app's home page (`apps/web/src/routes/index.tsx`) is the board: `?task=` opens a card's
+detail drawer (`src/components/task-drawer.tsx`), where the title and description save on blur or
+Ctrl/Cmd+Enter. `/board` and `/lists` (the removed list view) redirect to `/` for old links.
 
 The web app's `/settings` page (`apps/web/src/routes/settings.tsx`) sets the color scheme and page
 background and lets you move the database (`changeDataLocation` in `src/server/db.ts` copies it to a new file) and shows where it lives. Both preferences are per-browser (`localStorage`, applied
@@ -47,22 +46,27 @@ Settings page's updates section talks to the main process through `window.taskfi
 shared contract in `apps/web/src/lib/desktop-updates.ts`.
 
 The CLI is a small TypeScript command-line task manager. `src/index.ts` defines the
-Commander CLI and routes subcommands. Command handlers live in `src/commands/` (`add.ts`, `list.ts`,
-and `remove.ts`), while `src/store.ts` owns the SQLite persistence layer and shared `Task` type.
+Commander CLI and routes subcommands. Command handlers live in `src/commands/` (`add.ts`, `board.ts`,
+`show.ts`, `edit.ts`, `status.ts` and `remove.ts`), while `src/store.ts` owns the SQLite persistence layer and shared `Task` type.
 Tests are colocated with their subjects as `*.test.ts`/`*.test.tsx`. TypeScript builds into the
 ignored `dist/` directory. The CLI stores runtime data outside the repository at
 `~/.taskfile/tasks.db`; do not commit local databases or generated output.
 
 Running `taskfile` with no subcommand launches an interactive TUI (falls back to `--help` output if
-stdin isn't a TTY). It opens on the board page. The TUI lives in `src/tui/` (`index.tsx` entry, `App.tsx` state/keybindings,
-`TaskList.tsx` and `AddTaskInput.tsx` presentational components) and is built with Ink/React — this
+stdin isn't a TTY). It opens on the board page; the sidebar has just Board and Settings. The TUI lives
+in `src/tui/` (`index.tsx` entry, `App.tsx` page/focus state and global keys, `BoardPage.tsx`,
+`SettingsPage.tsx`) and is built with Ink/React — this
 is why the project is `"type": "module"` with `NodeNext` module resolution (Ink v4+ is ESM-only) and
 why relative imports need explicit `.js` extensions. TUI code calls `store.ts` functions directly
 rather than the `commands/*.ts` wrappers, since those `console.log`/`console.error`, which would
-corrupt Ink's full-screen render. List-page keybindings: arrows/`j`/`k` to navigate, `space`/`enter` to toggle
-done, `a` to add, `e` to edit, `t` to cycle the column, `d`/`x` to delete (asks `y`/`n` to confirm), `q`/`Esc` to quit.
+corrupt Ink's full-screen render.
 
-The app is a personal work tracker built around a Kanban board, and the board is the default view.
+The app is a personal work tracker that works entirely from a Kanban board. Todo lists (several
+named lists, the per-list checklist view, the board's list filter and picker) were removed for now.
+The `lists` table and `tasks.listId` column stay so older databases and builds keep working: new
+tasks go into their parent's list, or the first list, and the CLI's daily snapshots still group what
+they captured by list (`loadLists`/`loadTasks` in the CLI store exist only for that). `Task` has no
+`listId` in either app.
 Every task has a title (the `text` column, kept for compatibility), a `description` and a `status`:
 one of `backlog`, `todo`, `in-progress`, `done` (`src/board.ts` holds them and their parsing,
 grouping and stepping helpers; `apps/web/src/server/board.ts` is a copy, keep them in sync). The status
@@ -72,8 +76,8 @@ checkbox are kept in sync by `setStatus` and `toggleTask`. Board cards are top-l
 cards (below); plain sub-items appear as a checklist on their parent's card (`groupByStatus`,
 `subTaskProgress`, via `isCard`/`isChecklistItemOf` in `hierarchy.ts`).
 CLI: `add <title> [-d text]`, `show <id>`, `edit <id> [--title] [--description]`,
-`status <id> <status>`, `board`. TUI board page (`BoardPage.tsx`, first in the sidebar): `[`/`]` pick a column,
-`,`/`.` move a card, `a` opens the new-card form for the selected column, `p` filters to one list, `d` deletes,
+`status <id> <status>`, `board`, `remove <id>`. TUI board page (`BoardPage.tsx`): `[`/`]` pick a column,
+`,`/`.` move a card, `a` opens the new-card form for the selected column, `d` deletes,
 `enter` opens the card detail (description, sub-items: `space` toggles, `s` adds, `x` deletes) and `e`
 edits. The edit form (`EditTaskModal.tsx`) has a multi-line description field (`MultilineInput.tsx`,
 pure editing logic in `textEditing.ts`): Enter adds a line break there, Tab changes field, Ctrl+S saves.
@@ -84,12 +88,11 @@ reuses `parentId`: a story may sit under an epic and an issue under a story, and
 cards of their own rather than checklist items. The sub-item rules apply at every level (no
 completing or deleting a parent with open children; reopening a child reopens its ancestors), and
 any card, typed or not, can have a checklist. Typed cards are created with `addCard` (in both
-stores): pick the type, optionally a parent, and the card lands in the selected column, in the
-parent's list. Web: the type picker and parent select in the board's add box ("task" makes a plain
-task, as before). TUI: `a` opens `NewCardModal.tsx` (Tab/↑/↓ between fields, ←/→ to change type,
-parent or list); with an epic selected it starts as a story under it, with a story selected as an
+stores): pick the type, optionally a parent, and the card lands in the selected column. Web: the type picker and parent select in the board's add box ("task" makes a plain
+task, as before). TUI: `a` opens `NewCardModal.tsx` (Tab/↑/↓ between fields, ←/→ to change type
+or parent); with an epic selected it starts as a story under it, with a story selected as an
 issue under it, otherwise as a plain task. The card detail lists an epic's stories or a story's
-issues. The plain `list`/`board` commands label cards but can't create them.
+issues. The plain `board` command labels cards but can't create them.
 
 The Settings page can set a background image (PNG path, `src/tui/backgroundImage.ts`). `tui/index.tsx`
 probes the terminal for the kitty graphics protocol before rendering; if supported, the image is
@@ -110,9 +113,9 @@ in `.github/workflows`, make the same change in `.gitlab-ci.yml`; its header lis
 ## Build, Test, and Development Commands
 
 - `npm install` installs dependencies from `package-lock.json`; use Node.js 22.5 or newer.
-- `npm run dev -- list` runs the TypeScript entry point directly with `ts-node`. Replace `list` with commands such as `add "Buy milk"` or `remove 1`.
+- `npm run dev -- board` runs the TypeScript entry point directly with `ts-node`. Replace `board` with commands such as `add "Buy milk"` or `remove 1`.
 - `npm run build` compiles production JavaScript into `dist/` using `tsc`.
-- `node dist/index.js list` exercises the compiled CLI as users will receive it.
+- `node dist/index.js board` exercises the compiled CLI as users will receive it.
 - `npm test` runs the complete Vitest suite once.
 
 ## Coding Style & Naming Conventions

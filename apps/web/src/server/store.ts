@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultStatus, isTaskStatus, TASK_STATUSES, type TaskStatus } from "./board";
-import { PARENT_TYPE, isTaskType, sortTaskTree, type TaskType } from "./hierarchy";
+import { PARENT_TYPE, isTaskType, type TaskType } from "./hierarchy";
 
 export interface Task {
   id: number;
@@ -12,7 +12,6 @@ export interface Task {
   done: boolean;
   parentId: number | null;
   priority: boolean;
-  listId: number;
   status: TaskStatus;
   // Epic, story or issue for typed cards; null for plain tasks.
   type: TaskType | null;
@@ -22,17 +21,9 @@ export interface Task {
 export interface NewCard {
   text: string;
   type: TaskType;
-  // An epic for a story, a story for an issue; null for none. The card joins its parent's list.
+  // An epic for a story, a story for an issue; null for none.
   parentId: number | null;
-  // Used when there is no parent.
-  listId: number;
   status: TaskStatus;
-}
-
-export interface List {
-  id: number;
-  name: string;
-  createdAt: string;
 }
 
 interface TaskRow {
@@ -42,7 +33,6 @@ interface TaskRow {
   done: number;
   parentId: number | null;
   priority: number;
-  listId: number;
   status: string | null;
   type: string | null;
   createdAt: string;
@@ -50,7 +40,7 @@ interface TaskRow {
 
 export type MutationResult<T> = { status: "ok"; value: T } | { status: "not-found" } | { status: "blocked"; reason: string };
 
-const TASK_COLUMNS = "id, text, description, done, parentId, priority, listId, status, type, createdAt";
+const TASK_COLUMNS = "id, text, description, done, parentId, priority, status, type, createdAt";
 
 function rowToTask(row: TaskRow): Task {
   return {
@@ -65,6 +55,8 @@ function rowToTask(row: TaskRow): Task {
 
 // Same tables as the CLI's store (apps/cli/src/store.ts), so both apps can open the same database
 // file. The CLI also keeps snapshot tables; the web app doesn't use them and leaves them alone.
+// Lists are no longer a feature (everything is worked from the board), but the table stays: tasks
+// still reference it, and older builds expect it.
 function ensureSchema(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS lists (
@@ -134,36 +126,11 @@ export class TaskStore {
     this.db.prepare("VACUUM INTO ?").run(file);
   }
 
-  loadLists(): List[] {
-    return this.db.prepare("SELECT id, name, createdAt FROM lists ORDER BY id").all() as unknown as List[];
-  }
-
-  createList(name: string): MutationResult<List> {
-    const trimmed = name.trim();
-    if (trimmed.length === 0) {
-      return { status: "blocked", reason: "List name cannot be empty." };
-    }
-    const createdAt = new Date().toISOString();
-    const info = this.db.prepare("INSERT INTO lists (name, createdAt) VALUES (?, ?)").run(trimmed, createdAt);
-    return { status: "ok", value: { id: Number(info.lastInsertRowid), name: trimmed, createdAt } };
-  }
-
-  // Same ordering as the CLI: priority first, each task followed by its children (an epic, its
-  // stories, each story's issues).
-  loadTasks(listId: number): Task[] {
-    const rows = this.db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE listId = ? ORDER BY id`).all(listId) as unknown as TaskRow[];
-    return sortTaskTree(rows.map(rowToTask));
-  }
-
   // New tasks land in Backlog unless a column is given; creating one in Done checks it off.
-  addTask(listId: number, text: string, details: { description?: string; status?: TaskStatus } = {}): MutationResult<Task> {
+  addTask(text: string, details: { description?: string; status?: TaskStatus } = {}): MutationResult<Task> {
     const trimmed = text.trim();
     if (trimmed.length === 0) {
       return { status: "blocked", reason: "Task title cannot be empty." };
-    }
-    const exists = this.db.prepare("SELECT id FROM lists WHERE id = ?").get(listId);
-    if (!exists) {
-      return { status: "not-found" };
     }
     const description = details.description?.trim() ?? "";
     const status = details.status ?? "backlog";
@@ -171,7 +138,7 @@ export class TaskStore {
       .prepare(
         "INSERT INTO tasks (text, description, done, createdAt, parentId, listId, status) VALUES (?, ?, ?, ?, NULL, ?, ?)",
       )
-      .run(trimmed, description, status === "done" ? 1 : 0, new Date().toISOString(), listId, status);
+      .run(trimmed, description, status === "done" ? 1 : 0, new Date().toISOString(), this.listIdFor(null), status);
     return { status: "ok", value: rowToTask(this.getRow(Number(info.lastInsertRowid))!) };
   }
 
@@ -202,7 +169,7 @@ export class TaskStore {
     return { status: "ok", value: rowToTask(this.getRow(id)!) };
   }
 
-  // Sub-items (checklist items) are one level deep and live in their parent's list; any card,
+  // Sub-items (checklist items) are one level deep; any card,
   // including a story or issue, can have them. A completed parent is reopened, along with its own
   // parents, since it can't be done while it has open sub-items.
   addSubTask(parentId: number, text: string): MutationResult<Task> {
@@ -220,14 +187,13 @@ export class TaskStore {
     const createdAt = new Date().toISOString();
     const info = this.db
       .prepare("INSERT INTO tasks (text, done, createdAt, parentId, listId, status) VALUES (?, 0, ?, ?, ?, 'backlog')")
-      .run(trimmed, createdAt, parentId, parent.listId);
+      .run(trimmed, createdAt, parentId, this.listIdFor(parentId));
     this.reopenParent(parentId);
     return { status: "ok", value: rowToTask(this.getRow(Number(info.lastInsertRowid))!) };
   }
 
-  // Creates a typed card on the board. A story may sit under an epic and an issue under a story;
-  // the card lives in its parent's list, and a completed parent (and its own parent) is reopened
-  // since it now has open work.
+  // Creates a typed card on the board. A story may sit under an epic and an issue under a story,
+  // and a completed parent (and its own parent) is reopened since it now has open work.
   addCard(card: NewCard): MutationResult<Task> {
     const trimmed = typeof card.text === "string" ? card.text.trim() : "";
     if (trimmed.length === 0) {
@@ -240,7 +206,6 @@ export class TaskStore {
       return { status: "blocked", reason: "Unknown board column." };
     }
 
-    let listId = card.listId;
     if (card.parentId !== null) {
       const parent = this.getRow(card.parentId);
       if (!parent) {
@@ -253,15 +218,12 @@ export class TaskStore {
       if (parent.type !== parentType) {
         return { status: "blocked", reason: card.type === "story" ? "A story can only sit under an epic." : "An issue can only sit under a story." };
       }
-      listId = parent.listId;
-    } else if (!this.db.prepare("SELECT id FROM lists WHERE id = ?").get(listId)) {
-      return { status: "not-found" };
     }
 
     const done = card.status === "done" ? 1 : 0;
     const info = this.db
       .prepare("INSERT INTO tasks (text, done, createdAt, parentId, listId, status, type) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(trimmed, done, new Date().toISOString(), card.parentId, listId, card.status, card.type);
+      .run(trimmed, done, new Date().toISOString(), card.parentId, this.listIdFor(card.parentId), card.status, card.type);
     if (card.parentId !== null && !done) {
       this.reopenParent(card.parentId);
     }
@@ -273,6 +235,18 @@ export class TaskStore {
       .prepare("SELECT COUNT(*) AS count FROM tasks WHERE parentId = ? AND done = 0")
       .get(id) as unknown as { count: number };
     return count > 0;
+  }
+
+  // The list a new task is stored in: its parent's, so a family stays together, or else the first
+  // list (ensureSchema guarantees one).
+  private listIdFor(parentId: number | null): number {
+    if (parentId !== null) {
+      const parent = this.db.prepare("SELECT listId FROM tasks WHERE id = ?").get(parentId) as unknown as
+        | { listId: number | null }
+        | undefined;
+      if (parent?.listId != null) return parent.listId;
+    }
+    return (this.db.prepare("SELECT id FROM lists ORDER BY id LIMIT 1").get() as unknown as { id: number }).id;
   }
 
   private getRow(id: number): TaskRow | undefined {
@@ -314,7 +288,7 @@ export class TaskStore {
     }
   }
 
-  // Every task across all lists, in creation order. Sub-items are included so cards can show their
+  // Every task, in creation order. Sub-items are included so cards can show their
   // checklist; `groupByStatus` keeps them out of the columns.
   loadBoardTasks(): Task[] {
     const rows = this.db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks ORDER BY id`).all() as unknown as TaskRow[];

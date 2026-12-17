@@ -8,19 +8,17 @@ import { cn } from "~/lib/utils";
 import {
   STATUS_LABELS,
   TASK_STATUSES,
-  addTargetList,
   groupByStatus,
   stepStatus,
   subTaskProgress,
   type TaskStatus,
 } from "~/server/board";
-import { addCard, addTask, getStatusBoard, setTaskStatus, type ActionResult } from "~/server/functions";
+import { addCard, addTask, getBoard, setTaskStatus, type ActionResult } from "~/server/functions";
 import { PARENT_TYPE, TASK_TYPES, isCard, isChecklistItemOf, type TaskType } from "~/server/hierarchy";
 import type { Task } from "~/server/store";
 
-// ?list= filters the board to one list; ?task= opens that card's detail drawer (so it can be linked).
+// ?task= opens that card's detail drawer (so it can be linked).
 interface BoardSearch {
-  list?: number;
   task?: number;
 }
 
@@ -31,14 +29,10 @@ function positiveInt(value: unknown): number | undefined {
 
 export const Route = createFileRoute("/")({
   validateSearch: (search: Record<string, unknown>): BoardSearch => {
-    const result: BoardSearch = {};
-    const list = positiveInt(search.list);
     const task = positiveInt(search.task);
-    if (list !== undefined) result.list = list;
-    if (task !== undefined) result.task = task;
-    return result;
+    return task === undefined ? {} : { task };
   },
-  loader: () => getStatusBoard(),
+  loader: () => getBoard(),
   component: BoardPage,
 });
 
@@ -60,7 +54,7 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 function BoardPage() {
-  const { lists, tasks: serverTasks } = Route.useLoaderData();
+  const serverTasks = Route.useLoaderData();
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const router = useRouter();
@@ -69,11 +63,8 @@ function BoardPage() {
   const [col, setCol] = useState(0);
   const [row, setRow] = useState(0);
   const [text, setText] = useState("");
-  // The list new cards go into while the board shows every list (kept between cards).
-  const [pickedListId, setPickedListId] = useState<number | undefined>(undefined);
   // What kind of card the add box makes: a plain task, or an epic, story or issue. Stories and
-  // issues can be put under an epic or story; the card then joins its parent's list. Both are kept
-  // between cards, so several issues can be added under one story in a row.
+  // issues can be put under an epic or story. Both are kept between cards, so several issues can be added under one story in a row.
   const [cardType, setCardType] = useState<TaskType | "task">("task");
   const [cardParentId, setCardParentId] = useState<number | null>(null);
   const addInput = useRef<HTMLInputElement>(null);
@@ -81,22 +72,16 @@ function BoardPage() {
   const [dragId, setDragId] = useState<number | null>(null);
   const [overStatus, setOverStatus] = useState<TaskStatus | null>(null);
 
-  // A filter naming a list that no longer exists shows everything.
-  const listFilter = lists.some((l) => l.id === search.list) ? search.list : undefined;
-  const shown = listFilter === undefined ? tasks : tasks.filter((t) => t.listId === listFilter);
-  const columns = groupByStatus(shown);
-  const listName = (id: number) => lists.find((l) => l.id === id)?.name ?? "?";
+  const columns = groupByStatus(tasks);
   const column = columns[TASK_STATUSES[col]!];
   const cursor = Math.min(row, Math.max(column.length - 1, 0));
   const current = column[cursor];
   const openTask = search.task === undefined ? undefined : tasks.find((t) => t.id === search.task && isCard(t));
-  const addListId = addTargetList(lists, listFilter, pickedListId);
   const addStatus = TASK_STATUSES[col]!;
-  const cardCount = shown.filter(isCard).length;
+  const cardCount = tasks.filter(isCard).length;
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const parentType = cardType === "task" ? null : PARENT_TYPE[cardType];
-  // Parents come from the lists in view, so a new child card doesn't vanish behind the filter.
-  const parentOptions = parentType === null ? [] : shown.filter((t) => t.type === parentType);
+  const parentOptions = parentType === null ? [] : tasks.filter((t) => t.type === parentType);
   const addParent = parentOptions.find((t) => t.id === cardParentId);
 
   function pickType(type: TaskType | "task") {
@@ -115,11 +100,6 @@ function BoardPage() {
 
   function closeDrawer() {
     setSearch(({ task: _task, ...rest }) => rest);
-  }
-
-  function filterTo(listId: number | undefined) {
-    setRow(0);
-    setSearch(({ list: _list, ...rest }) => (listId === undefined ? rest : { ...rest, list: listId }));
   }
 
   function move(task: Task, status: TaskStatus) {
@@ -152,10 +132,8 @@ function BoardPage() {
     setText("");
     const result =
       cardType === "task"
-        ? await addTask({ data: { listId: addListId, text: title, status: addStatus } })
-        : await addCard({
-            data: { text: title, type: cardType, parentId: addParent?.id ?? null, listId: addListId, status: addStatus },
-          });
+        ? await addTask({ data: { text: title, status: addStatus } })
+        : await addCard({ data: { text: title, type: cardType, parentId: addParent?.id ?? null, status: addStatus } });
     setError(result.error ?? null);
     if (result.error) {
       setText((current) => current || title);
@@ -209,11 +187,6 @@ function BoardPage() {
         case "/":
           addInput.current?.focus();
           break;
-        case "p": {
-          const options = [undefined, ...lists.map((l) => l.id)];
-          filterTo(options[(options.indexOf(listFilter) + 1) % options.length]);
-          break;
-        }
         default:
           return;
       }
@@ -232,24 +205,6 @@ function BoardPage() {
         </h1>
         <PageNav />
       </header>
-
-      <nav aria-label="Filter by list" className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <span className="text-muted-foreground">list:</span>
-        {[undefined, ...lists.map((l) => l.id)].map((id) => (
-          <button
-            key={id ?? "all"}
-            type="button"
-            aria-pressed={listFilter === id}
-            onClick={() => filterTo(id)}
-            className={cn(
-              "cursor-pointer border-b border-transparent py-0.5 transition-colors duration-150 hover:text-foreground",
-              listFilter === id ? "border-accent text-accent" : "text-muted-foreground",
-            )}
-          >
-            {id === undefined ? "all" : listName(id)}
-          </button>
-        ))}
-      </nav>
 
       <form onSubmit={onAdd} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-border py-2">
         <span aria-hidden className="text-accent">
@@ -280,7 +235,7 @@ function BoardPage() {
         <input
           ref={addInput}
           aria-label={cardType === "task" ? "New task" : `New ${cardType}`}
-          placeholder={`add ${cardType === "task" ? "" : `${cardType} `}to ${STATUS_LABELS[addStatus].toLowerCase()} in ${listName(addParent?.listId ?? addListId)}…`}
+          placeholder={`add ${cardType === "task" ? "" : `${cardType} `}to ${STATUS_LABELS[addStatus].toLowerCase()}…`}
           autoComplete="off"
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -299,20 +254,6 @@ function BoardPage() {
             {parentOptions.map((p) => (
               <option key={p.id} value={p.id} className="bg-background text-foreground">
                 under #{p.id} {p.text}
-              </option>
-            ))}
-          </select>
-        )}
-        {listFilter === undefined && lists.length > 1 && !addParent && (
-          <select
-            aria-label="List for new tasks"
-            value={addListId}
-            onChange={(e) => setPickedListId(Number(e.target.value))}
-            className="max-w-40 cursor-pointer truncate bg-transparent text-muted-foreground outline-none transition-colors duration-150 hover:text-accent"
-          >
-            {lists.map((list) => (
-              <option key={list.id} value={list.id} className="bg-background text-foreground">
-                {list.name}
               </option>
             ))}
           </select>
@@ -415,7 +356,6 @@ function BoardPage() {
                     )}
                     <span className="flex items-center justify-between gap-2 pl-4 text-muted-foreground">
                       <span className="flex min-w-0 gap-2">
-                        <span className="truncate">{listName(task.listId)}</span>
                         {task.description && <span aria-label="Has a description">☰</span>}
                         {checklist.total > 0 && (
                           <span aria-label={`${checklist.done} of ${checklist.total} sub-items done`}>
@@ -467,7 +407,7 @@ function BoardPage() {
       </div>
 
       <footer className="mt-auto pt-6 text-muted-foreground">
-        click a card to open it · drag cards between columns · j/k card · [ ] column · , . move · enter open · a add · p filter list
+        click a card to open it · drag cards between columns · j/k card · [ ] column · , . move · enter open · a add
       </footer>
 
       {openTask && (
@@ -475,7 +415,6 @@ function BoardPage() {
           key={openTask.id}
           task={openTask}
           subTasks={tasks.filter((t) => isChecklistItemOf(t, openTask.id))}
-          listName={listName(openTask.listId)}
           onClose={closeDrawer}
         />
       )}

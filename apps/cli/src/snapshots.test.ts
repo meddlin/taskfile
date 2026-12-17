@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { addTask, createList, getDefaultListId, loadTasks, removeTask, renameList, toggleTask } from "./store.js";
+import { addTask, getDb, removeTask, toggleTask } from "./store.js";
 import type { Settings } from "./settings.js";
 import {
   captureSnapshot,
@@ -27,13 +27,11 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 describe("snapshots", () => {
   let tempHome: string;
   let originalHome: string | undefined;
-  let listId: number;
 
   beforeEach(() => {
     originalHome = process.env.HOME;
     tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "taskfile-test-"));
     process.env.HOME = tempHome;
-    listId = getDefaultListId();
   });
 
   afterEach(() => {
@@ -42,7 +40,7 @@ describe("snapshots", () => {
   });
 
   it("captureSnapshotIfNeeded creates one snapshot on first call", () => {
-    addTask(listId, "Buy milk");
+    addTask("Buy milk");
 
     captureSnapshotIfNeeded(makeSettings());
 
@@ -50,7 +48,7 @@ describe("snapshots", () => {
   });
 
   it("captureSnapshotIfNeeded is idempotent for repeated calls the same day", () => {
-    addTask(listId, "Buy milk");
+    addTask("Buy milk");
 
     captureSnapshotIfNeeded(makeSettings());
     captureSnapshotIfNeeded(makeSettings());
@@ -59,7 +57,7 @@ describe("snapshots", () => {
   });
 
   it("captureSnapshotIfNeeded is a no-op when daily snapshots are disabled", () => {
-    addTask(listId, "Buy milk");
+    addTask("Buy milk");
 
     captureSnapshotIfNeeded(makeSettings({ dailySnapshotsEnabled: false }));
 
@@ -67,10 +65,9 @@ describe("snapshots", () => {
   });
 
   it("captured snapshots are independent of later changes to the live data", () => {
-    addTask(listId, "Buy milk");
+    addTask("Buy milk");
     captureSnapshot("2026-08-20");
 
-    renameList(listId, "Groceries");
     toggleTask(1);
     removeTask(1);
 
@@ -81,8 +78,8 @@ describe("snapshots", () => {
   });
 
   it("preserves sub-item structure, remapping parentId to the copied row's own id", () => {
-    addTask(listId, "Main"); // live id 1
-    addTask(listId, "Sub", 1); // live id 2, parentId 1
+    addTask("Main"); // live id 1
+    addTask("Sub", 1); // live id 2, parentId 1
 
     captureSnapshot("2026-08-01"); // advances the snapshot_tasks id sequence ahead of the live tasks table
     captureSnapshot("2026-08-20");
@@ -96,10 +93,11 @@ describe("snapshots", () => {
     expect(sub.parentId).not.toBe(1); // not the live task's id (1), proving it was remapped rather than copied verbatim
   });
 
-  it("captures multiple lists", () => {
-    const second = createList("Work");
-    addTask(listId, "Personal task");
-    addTask(second.id, "Work task");
+  // Lists can't be created any more, but databases from before keep theirs.
+  it("keeps the lists of an older database apart", () => {
+    getDb().prepare("INSERT INTO lists (name, createdAt) VALUES ('Work', '')").run();
+    addTask("Personal task");
+    getDb().prepare("INSERT INTO tasks (text, done, createdAt, listId, status) VALUES ('Work task', 0, '', 2, 'todo')").run();
 
     captureSnapshot("2026-08-20");
 
@@ -124,7 +122,7 @@ describe("snapshots", () => {
   });
 
   it("deleteSnapshot removes the snapshot and its lists/tasks", () => {
-    addTask(listId, "Buy milk");
+    addTask("Buy milk");
     captureSnapshot("2026-08-20");
     const [summary] = listSnapshots();
 

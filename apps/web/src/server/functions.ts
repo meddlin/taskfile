@@ -1,27 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { isTaskStatus, type TaskStatus } from "./board";
 import type { DataLocation } from "./data-location";
-import type { List, NewCard, Task } from "./store";
+import type { NewCard, Task } from "./store";
 
 // Handlers import the store lazily so node:sqlite never reaches the client bundle.
 async function store() {
   return (await import("./db")).getStore();
 }
-
-export interface Board {
-  lists: List[];
-  activeListId: number;
-  tasks: Task[];
-}
-
-export const getBoard = createServerFn({ method: "GET" })
-  .validator((data: { listId?: number }) => data)
-  .handler(async ({ data }): Promise<Board> => {
-    const s = await store();
-    const lists = s.loadLists();
-    const active = lists.find((l) => l.id === data.listId) ?? lists[0]!;
-    return { lists, activeListId: active.id, tasks: s.loadTasks(active.id) };
-  });
 
 // Mutations return a message on failure rather than throwing, so the UI can show it inline.
 export interface ActionResult {
@@ -44,10 +29,10 @@ function checkStatus<T extends { status?: TaskStatus }>(data: T): T {
 }
 
 export const addTask = createServerFn({ method: "POST" })
-  .validator((data: { listId: number; text: string; description?: string; status?: TaskStatus }) => checkStatus(data))
+  .validator((data: { text: string; description?: string; status?: TaskStatus }) => checkStatus(data))
   .handler(
     async ({ data }): Promise<ActionResult> =>
-      toResult((await store()).addTask(data.listId, data.text, { description: data.description, status: data.status })),
+      toResult((await store()).addTask(data.text, { description: data.description, status: data.status })),
   );
 
 export const updateTask = createServerFn({ method: "POST" })
@@ -73,20 +58,8 @@ export const removeTask = createServerFn({ method: "POST" })
   .validator((data: { id: number }) => data)
   .handler(async ({ data }): Promise<ActionResult> => toResult((await store()).removeTask(data.id)));
 
-export const createList = createServerFn({ method: "POST" })
-  .validator((data: { name: string }) => data)
-  .handler(async ({ data }): Promise<ActionResult> => toResult((await store()).createList(data.name)));
-
 // Every task, sub-items included: cards show their checklist and the detail drawer edits it.
-export interface StatusBoard {
-  lists: List[];
-  tasks: Task[];
-}
-
-export const getStatusBoard = createServerFn({ method: "GET" }).handler(async (): Promise<StatusBoard> => {
-  const s = await store();
-  return { lists: s.loadLists(), tasks: s.loadBoardTasks() };
-});
+export const getBoard = createServerFn({ method: "GET" }).handler(async (): Promise<Task[]> => (await store()).loadBoardTasks());
 
 // Epics, stories and issues; plain tasks use addTask. The store checks the type, parent and column.
 export const addCard = createServerFn({ method: "POST" })

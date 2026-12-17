@@ -1,5 +1,5 @@
 import { isCard, isChecklistItemOf } from "./hierarchy";
-import type { List, Task } from "./store";
+import type { Task } from "./store";
 
 // Every task sits in exactly one of these columns; the board is the primary view of the work.
 export const TASK_STATUSES = ["backlog", "todo", "in-progress", "done"] as const;
@@ -29,16 +29,6 @@ export function parseStatus(input: string): TaskStatus | undefined {
 // every task lived on the board.
 export function defaultStatus(done: boolean): TaskStatus {
   return done ? "done" : "backlog";
-}
-
-// The list a card added on the board goes into. A board filtered to one list adds there, so the
-// new card stays in view; otherwise the list picked beside the add box, or the first list when
-// nothing is picked or the picked list no longer exists.
-export function addTargetList(lists: Pick<List, "id">[], filter: number | undefined, picked: number | undefined): number {
-  const exists = (id: number | undefined): id is number => id !== undefined && lists.some((list) => list.id === id);
-  if (exists(filter)) return filter;
-  if (exists(picked)) return picked;
-  return lists[0]!.id;
 }
 
 // Board cards are top-level tasks and typed cards (epics, stories, issues); plain sub-items show up
