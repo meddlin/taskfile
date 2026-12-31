@@ -3,3 +3,6 @@ dist
 
 # Native installer build output
 release/
+
+# Release signing private keys must never be committed (see docs/installers.md)
+*.pem

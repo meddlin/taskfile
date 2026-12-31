@@ -8,6 +8,7 @@ import {
   findChecksum,
   nodeArchive,
   parseArgs,
+  tarballName,
   unixLauncher,
   windowsLauncher,
 } from "./targets.js";
@@ -18,6 +19,7 @@ describe("parseArgs", () => {
       platform: "macos",
       arches: ["arm64", "x64"],
       skipCompile: false,
+      format: "installer",
     });
   });
 
@@ -26,7 +28,14 @@ describe("parseArgs", () => {
       platform: "linux",
       arches: ["arm64"],
       skipCompile: true,
+      format: "installer",
     });
+  });
+
+  it("selects the self-update tarball format, but not for Windows", () => {
+    expect(parseArgs(["--platform", "linux", "--arch", "x64", "--format", "tarball"]).format).toBe("tarball");
+    expect(() => parseArgs(["--platform", "windows", "--format", "tarball"])).toThrow(/aren't built for Windows/);
+    expect(() => parseArgs(["--format", "zip"])).toThrow(/Invalid --format/);
   });
 
   it("defaults to the host platform and architecture", () => {
@@ -140,5 +149,12 @@ describe("debControl", () => {
     expect(control).toContain("Architecture: amd64\n");
     expect(control).toContain("Installed-Size: 123\n");
     expect(control.endsWith("\n")).toBe(true);
+  });
+});
+
+describe("tarballName", () => {
+  it("is keyed by platform and arch, matching the manifest keys the app looks up", () => {
+    expect(tarballName({ platform: "macos", arch: "arm64" }, "0.3.0")).toBe("taskfile-0.3.0-macos-arm64.tar.gz");
+    expect(tarballName({ platform: "linux", arch: "x64" }, "0.3.0")).toBe("taskfile-0.3.0-linux-x64.tar.gz");
   });
 });

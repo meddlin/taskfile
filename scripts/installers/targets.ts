@@ -61,23 +61,28 @@ export function hostArch(nodeArch: string = process.arch): Arch {
   throw new Error(`Unsupported host architecture: ${nodeArch}`);
 }
 
+/** `installer` = native .pkg/.deb/.exe; `tarball` = the per-user package that `install.sh` and in-app updates use. */
+export type Format = "installer" | "tarball";
+
 export interface BuildOptions {
   platform: Platform;
   arches: Arch[];
   skipCompile: boolean;
+  format: Format;
 }
 
-/** Parses `--platform <p> [--arch <a|all>] [--skip-compile]`. Defaults to the host platform and arch. */
+/** Parses `--platform <p> [--arch <a|all>] [--format installer|tarball] [--skip-compile]`. Defaults to the host platform and arch. */
 export function parseArgs(argv: string[]): BuildOptions {
   let platform: Platform | undefined;
   let arch: Arch | "all" | undefined;
   let skipCompile = false;
+  let format: Format = "installer";
 
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === "--skip-compile") {
       skipCompile = true;
-    } else if (flag === "--platform" || flag === "--arch") {
+    } else if (flag === "--platform" || flag === "--arch" || flag === "--format") {
       const value = argv[++i];
       if (value === undefined) {
         throw new Error(`${flag} requires a value`);
@@ -87,6 +92,11 @@ export function parseArgs(argv: string[]): BuildOptions {
           throw new Error(`Invalid --platform "${value}" (expected ${PLATFORMS.join(", ")})`);
         }
         platform = value as Platform;
+      } else if (flag === "--format") {
+        if (value !== "installer" && value !== "tarball") {
+          throw new Error(`Invalid --format "${value}" (expected installer or tarball)`);
+        }
+        format = value;
       } else {
         if (value !== "x64" && value !== "arm64" && value !== "all") {
           throw new Error(`Invalid --arch "${value}" (expected x64, arm64, or all)`);
@@ -99,10 +109,14 @@ export function parseArgs(argv: string[]): BuildOptions {
   }
 
   const resolvedPlatform = platform ?? hostPlatform();
+  if (format === "tarball" && resolvedPlatform === "windows") {
+    throw new Error("Self-update tarballs aren't built for Windows yet; use --format installer.");
+  }
   return {
     platform: resolvedPlatform,
     arches: expandArch(resolvedPlatform, arch ?? hostArch()),
     skipCompile,
+    format,
   };
 }
 
@@ -155,6 +169,11 @@ export function artifactName(target: Target, version: string): string {
     case "windows":
       return `taskfile-${version}-windows-${target.arch}-setup.exe`;
   }
+}
+
+/** Per-user package unpacked by `install.sh` and by in-app updates. Also the manifest key: `<platform>-<arch>`. */
+export function tarballName(target: Target, version: string): string {
+  return `taskfile-${version}-${target.platform}-${target.arch}.tar.gz`;
 }
 
 export function unixLauncher(installDir: string): string {

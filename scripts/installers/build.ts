@@ -4,14 +4,16 @@ import { fileURLToPath } from "node:url";
 import { run } from "./exec.js";
 import { packageDeb } from "./package-deb.js";
 import { packageMacos } from "./package-macos.js";
+import { packageTarball } from "./package-tarball.js";
 import { packageWindows } from "./package-windows.js";
 import { prepareAppPayload, stageTarget, StageContext } from "./stage.js";
-import { Target, artifactName, parseArgs } from "./targets.js";
+import { Target, artifactName, parseArgs, tarballName } from "./targets.js";
 
 /**
  * Builds native installers for the current checkout.
  *
- *   npm run installers -- [--platform macos|linux|windows] [--arch x64|arm64|all] [--skip-compile]
+ *   npm run installers -- [--platform macos|linux|windows] [--arch x64|arm64|all]
+ *                         [--format installer|tarball] [--skip-compile]
  *
  * Output lands in release/. Each platform's installer can only be assembled on a matching host
  * (macOS: pkgbuild, Linux: dpkg-deb, Windows: Inno Setup); architectures can be cross-built since
@@ -40,10 +42,15 @@ async function main(): Promise<void> {
 
   for (const arch of options.arches) {
     const target: Target = { platform: options.platform, arch };
-    const outFile = join(releaseDir, artifactName(target, version));
+    const isTarball = options.format === "tarball";
+    const outFile = join(releaseDir, isTarball ? tarballName(target, version) : artifactName(target, version));
     console.log(`\n==> ${outFile}`);
 
     const stage = await stageTarget(ctx, payload, target);
+    if (isTarball) {
+      packageTarball(stage, outFile);
+      continue;
+    }
     switch (target.platform) {
       case "macos":
         packageMacos(stage, ctx.workDir, outFile, version);
