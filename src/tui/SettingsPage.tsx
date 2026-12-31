@@ -3,12 +3,32 @@ import { Box, Text, useApp, useInput } from "ink";
 import TextInput from "ink-text-input";
 import { pruneSnapshots } from "../snapshots.js";
 import { saveSettings, SNAPSHOT_RETENTION_OPTIONS, type Settings, type SnapshotRetention } from "../settings.js";
+import { detectInstall, type InstallKind } from "../install.js";
+import {
+  applyUpdate,
+  checkForUpdate,
+  downloadUpdate,
+  installInstruction,
+  type AvailableUpdate,
+  type UpdateCheck,
+} from "../updater.js";
+import { readVersion } from "../version.js";
 
 type Mode = "view" | "edit";
+
+type UpdateState =
+  | { phase: "idle" }
+  | { phase: "checking" }
+  | { phase: "checked"; check: UpdateCheck }
+  | { phase: "downloading"; update: AvailableUpdate; percent: number | undefined }
+  | { phase: "download-failed"; update: AvailableUpdate; message: string }
+  | { phase: "downloaded"; version: string; filePath: string }
+  | { phase: "applied"; version: string };
 
 type FieldDescriptor =
   | { key: "width" | "height"; label: string; type: "number" }
   | { key: "progressAnimation" | "dailySnapshotsEnabled"; label: string; type: "boolean" }
+  | { key: "updates"; label: string; type: "action" }
   | {
       key: "dailySnapshotRetention";
       label: string;
@@ -41,7 +61,85 @@ const FIELDS: FieldDescriptor[] = [
     options: SNAPSHOT_RETENTION_OPTIONS,
     formatOption: (value) => RETENTION_LABELS[value],
   },
+  { key: "updates", label: "Updates", type: "action" },
 ];
+
+const CURRENT_VERSION = readVersion();
+
+/**
+ * The update that Enter would act on, if the last check found one this install can take: managed
+ * installs update themselves, system installs download the platform installer, and anything else
+ * (npm, dev) is left to its package manager.
+ */
+function actionableUpdate(state: UpdateState, install: InstallKind): AvailableUpdate | undefined {
+  if (state.phase === "download-failed") return state.update;
+  if (state.phase !== "checked" || state.check.status !== "available") return undefined;
+  if (install.kind === "managed") return state.check;
+  return install.kind === "system" && state.check.asset ? state.check : undefined;
+}
+
+function updateActionLabel(state: UpdateState, install: InstallKind): string {
+  const update = actionableUpdate(state, install);
+  if (update) return `${install.kind === "managed" ? "Install" : "Download"} v${update.latestVersion}`;
+  if (state.phase === "checking") return "Checking for updates...";
+  if (state.phase === "downloading") return "Downloading...";
+  return `Check for updates (current: v${CURRENT_VERSION})`;
+}
+
+function UpdateStatus({ state, install }: { state: UpdateState; install: InstallKind }): ReactElement {
+  switch (state.phase) {
+    case "checked": {
+      const { check } = state;
+      if (check.status === "up-to-date") {
+        return <Text>You're on the latest version (v{check.latestVersion}).</Text>;
+      }
+      if (check.status === "error") {
+        return <Text color="red">{check.message}</Text>;
+      }
+      return (
+        <>
+          <Text>
+            v{check.latestVersion} is available (you have v{check.currentVersion}).
+          </Text>
+          {install.kind === "managed" ? (
+            <Text dimColor>press enter to install</Text>
+          ) : install.kind === "other" ? (
+            <Text>Update with your package manager, e.g. npm install -g @rushinglabs/taskfile</Text>
+          ) : check.asset ? (
+            <Text dimColor>{check.asset.name} · press enter to download</Text>
+          ) : (
+            <Text>No installer for this platform; see {check.releaseUrl}</Text>
+          )}
+        </>
+      );
+    }
+    case "applied":
+      return <Text>Updated to v{state.version}. Restart taskfile to use it.</Text>;
+    case "downloading":
+      return (
+        <Text>
+          Downloading v{state.update.latestVersion}
+          {state.percent === undefined ? "..." : ` ${state.percent}%`}
+        </Text>
+      );
+    case "download-failed":
+      return (
+        <>
+          <Text color="red">{state.message}</Text>
+          <Text dimColor>press enter to retry</Text>
+        </>
+      );
+    case "downloaded":
+      return (
+        <>
+          <Text>Downloaded and verified v{state.version}. Quit taskfile, then run:</Text>
+          <Text bold>{installInstruction(state.filePath)}</Text>
+        </>
+      );
+    default:
+      return <></>;
+  }
+}
 
 export function SettingsPage({
   visible,
@@ -64,6 +162,8 @@ export function SettingsPage({
   const [selectedField, setSelectedField] = useState(0);
   const [mode, setMode] = useState<Mode>("view");
   const [editValue, setEditValue] = useState("");
+  const [update, setUpdate] = useState<UpdateState>({ phase: "idle" });
+  const [install] = useState<InstallKind>(() => detectInstall());
 
   useEffect(() => {
     onNavLockChange(mode === "edit");
@@ -71,6 +171,46 @@ export function SettingsPage({
       onHintChange(mode === "view" ? VIEW_HINT : EDIT_HINT);
     }
   }, [mode, active, onNavLockChange, onHintChange]);
+
+  function runUpdateAction(): void {
+    const available = actionableUpdate(update, install);
+
+    if (available) {
+      let lastPercent: number | undefined;
+      setUpdate({ phase: "downloading", update: available, percent: undefined });
+      const onProgress = (received: number, total: number | undefined): void => {
+        const percent = total ? Math.min(Math.floor((received / total) * 100), 100) : undefined;
+        if (percent !== lastPercent) {
+          lastPercent = percent;
+          setUpdate({ phase: "downloading", update: available, percent });
+        }
+      };
+      const fail = (error: unknown): void =>
+        setUpdate({
+          phase: "download-failed",
+          update: available,
+          message: error instanceof Error ? error.message : String(error),
+        });
+
+      if (install.kind === "managed") {
+        applyUpdate(available, { install, onProgress }).then(
+          ({ version }) => setUpdate({ phase: "applied", version }),
+          fail,
+        );
+      } else {
+        downloadUpdate(available, { onProgress }).then(
+          ({ filePath }) => setUpdate({ phase: "downloaded", version: available.latestVersion, filePath }),
+          fail,
+        );
+      }
+      return;
+    }
+
+    if (update.phase === "checking" || update.phase === "downloading") return;
+
+    setUpdate({ phase: "checking" });
+    void checkForUpdate().then((check) => setUpdate({ phase: "checked", check }));
+  }
 
   useInput(
     (input, key) => {
@@ -101,6 +241,11 @@ export function SettingsPage({
 
       const field = FIELDS[selectedField]!;
 
+      if (field.type === "action" && (input === " " || key.return)) {
+        runUpdateAction();
+        return;
+      }
+
       if (field.type === "boolean" && (input === " " || key.return)) {
         const next = saveSettings({ [field.key]: !settings[field.key] } as Partial<Settings>);
         onSettingsChange(next);
@@ -126,7 +271,9 @@ export function SettingsPage({
   );
 
   function submitEdit(text: string): void {
-    const field = FIELDS[selectedField]!.key;
+    const selected = FIELDS[selectedField]!;
+    if (selected.type !== "number") return;
+    const field = selected.key;
     const parsed = Number.parseInt(text, 10);
 
     if (Number.isNaN(parsed)) {
@@ -160,6 +307,16 @@ export function SettingsPage({
               <Text inverse={isSelected}>
                 [{value ? "x" : " "}] {field.label}
               </Text>
+            </Box>
+          );
+        }
+
+        if (field.type === "action") {
+          return (
+            <Box key={field.key} flexDirection="column">
+              <Text> </Text>
+              <Text inverse={isSelected}>{updateActionLabel(update, install)}</Text>
+              <UpdateStatus state={update} install={install} />
             </Box>
           );
         }

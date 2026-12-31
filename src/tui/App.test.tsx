@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -7,6 +7,20 @@ import { App } from "./App.js";
 import { addTask, getDefaultListId, loadLists, loadTasks, toggleTask } from "../store.js";
 import { loadSettings } from "../settings.js";
 import { captureSnapshot, listSnapshots } from "../snapshots.js";
+import { checkForUpdate, downloadUpdate, applyUpdate } from "../updater.js";
+import { detectInstall } from "../install.js";
+
+// Network and disk access for updates are mocked; the update logic itself is covered in updater.test.ts.
+vi.mock("../updater.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../updater.js")>()),
+  checkForUpdate: vi.fn(),
+  downloadUpdate: vi.fn(),
+  applyUpdate: vi.fn(),
+}));
+vi.mock("../install.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../install.js")>()),
+  detectInstall: vi.fn(),
+}));
 
 function delay(ms = 50): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -663,6 +677,135 @@ describe("App", () => {
     await delay();
 
     expect(loadSettings().width).toBe(100);
+
+    unmount();
+  });
+
+  it("checks for updates from Settings, then downloads the update and shows how to install it", async () => {
+    vi.mocked(checkForUpdate).mockResolvedValue({
+      status: "available",
+      currentVersion: "0.2.2",
+      latestVersion: "9.9.9",
+      releaseUrl: "https://github.com/meddlin/taskfile/releases/tag/v9.9.9",
+      asset: {
+        name: "taskfile-9.9.9-macos-arm64.pkg",
+        size: 1,
+        browser_download_url: "https://github.com/meddlin/taskfile/releases/download/v9.9.9/taskfile-9.9.9-macos-arm64.pkg",
+      },
+    });
+    vi.mocked(downloadUpdate).mockResolvedValue({ filePath: "/tmp/updates/taskfile-9.9.9-macos-arm64.pkg" });
+    vi.mocked(detectInstall).mockReturnValue({ kind: "system" });
+
+    const { stdin, lastFrame, unmount } = render(<App />);
+    await delay();
+
+    stdin.write("\t"); // switch to Settings
+    await delay();
+    expect(lastFrame()).toContain("Check for updates");
+
+    for (let i = 0; i < 5; i++) {
+      stdin.write("j"); // down to the Updates row
+      await delay();
+    }
+    stdin.write("\r"); // check
+    await delay();
+
+    expect(checkForUpdate).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).toContain("v9.9.9 is available");
+    expect(lastFrame()).toContain("Download v9.9.9");
+    expect(downloadUpdate).not.toHaveBeenCalled();
+
+    stdin.write("\r"); // download
+    await delay();
+
+    expect(downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).toContain("Downloaded and verified v9.9.9");
+    expect(lastFrame()).toContain("/tmp/updates/taskfile-9.9.9-macos-arm64.pkg");
+
+    unmount();
+  });
+
+  it("installs an update in place on a self-updating install without downloading an installer", async () => {
+    vi.mocked(detectInstall).mockReturnValue({ kind: "managed", root: "/tmp/taskfile", version: "0.2.2" });
+    vi.mocked(checkForUpdate).mockResolvedValue({
+      status: "available",
+      currentVersion: "0.2.2",
+      latestVersion: "9.9.9",
+      releaseUrl: "https://github.com/meddlin/taskfile/releases/tag/v9.9.9",
+      assets: [],
+    });
+    vi.mocked(applyUpdate).mockResolvedValue({ version: "9.9.9" });
+
+    const { stdin, lastFrame, unmount } = render(<App />);
+    await delay();
+
+    stdin.write("\t");
+    await delay();
+    for (let i = 0; i < 5; i++) {
+      stdin.write("j");
+      await delay();
+    }
+    stdin.write("\r"); // check
+    await delay();
+    expect(lastFrame()).toContain("Install v9.9.9");
+
+    stdin.write("\r"); // install
+    await delay();
+
+    expect(applyUpdate).toHaveBeenCalledTimes(1);
+    expect(downloadUpdate).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("Updated to v9.9.9. Restart taskfile to use it.");
+
+    unmount();
+  });
+
+  it("points npm and dev installs at their package manager instead of offering a download", async () => {
+    vi.mocked(detectInstall).mockReturnValue({ kind: "other" });
+    vi.mocked(checkForUpdate).mockResolvedValue({
+      status: "available",
+      currentVersion: "0.2.2",
+      latestVersion: "9.9.9",
+      releaseUrl: "https://github.com/meddlin/taskfile/releases/tag/v9.9.9",
+      assets: [],
+    });
+
+    const { stdin, lastFrame, unmount } = render(<App />);
+    await delay();
+
+    stdin.write("\t");
+    await delay();
+    for (let i = 0; i < 5; i++) {
+      stdin.write("j");
+      await delay();
+    }
+    stdin.write("\r");
+    await delay();
+
+    expect(lastFrame()).toContain("npm install -g @rushinglabs/taskfile");
+    expect(lastFrame()).not.toContain("Download v9.9.9");
+    expect(lastFrame()).not.toContain("Install v9.9.9");
+
+    unmount();
+  });
+
+  it("shows a failed update check without crashing and lets the user retry", async () => {
+    vi.mocked(detectInstall).mockReturnValue({ kind: "other" });
+    vi.mocked(checkForUpdate).mockResolvedValue({ status: "error", message: "Could not check for updates: offline" });
+
+    const { stdin, lastFrame, unmount } = render(<App />);
+    await delay();
+
+    stdin.write("\t");
+    await delay();
+    for (let i = 0; i < 5; i++) {
+      stdin.write("j");
+      await delay();
+    }
+    stdin.write("\r");
+    await delay();
+
+    expect(lastFrame()).toContain("Could not check for updates: offline");
+    expect(lastFrame()).toContain("Check for updates");
 
     unmount();
   });
