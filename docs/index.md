@@ -36,7 +36,13 @@ CI/CD
 - [x] Native installers: macOS `.pkg`, Debian `.deb`, Windows `.exe` (see [docs/installers.md](./installers.md))
     - [x] Script to build them locally (`npm run installers`)
     - [x] GitHub Action that builds, smoke-tests, and releases them (manual-run only for now; tag trigger disabled to save Actions minutes)
-    - [] Code signing / notarization
+    - [] Code signing / notarization (Apple Developer ID for the `.pkg`; not needed for the self-updating install)
+
+- [x] Self-updating install for macOS/Linux (`install.sh`, no sudo) and in-app updates from Settings
+    - [x] Ed25519-signed release manifest verified by the app (`npm run keygen`, `npm run sign-release`)
+    - [] First release published with it and the update loop verified (see [docs/first-self-updating-release.md](./first-self-updating-release.md))
+    - [] Windows support
+    - Ongoing releases: [docs/release-process.md](./release-process.md)
 
 - [x] Dependabot
     - [x] version updates

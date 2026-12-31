@@ -4,7 +4,14 @@ A simple todo list CLI, runnable via `npx`.
 
 ## Install
 
-Download the installer for your platform from the
+**macOS and Linux** — installs for your user only (no `sudo`) and can update itself from
+*Settings → Check for updates*; no Node.js required:
+
+```bash
+curl -fsSL https://github.com/meddlin/taskfile/releases/latest/download/install.sh | sh
+```
+
+Or download an installer for your platform from the
 [latest release](https://github.com/meddlin/taskfile/releases/latest) — no Node.js required:
 
 - **macOS**: `taskfile-<version>-macos-arm64.pkg` (Apple Silicon) or `…-macos-x64.pkg` (Intel)

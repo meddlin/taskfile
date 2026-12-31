@@ -22,9 +22,9 @@ gh pr create --title "chore: release vX.Y.Z" --body "..."
 # 2. Merge the PR on GitHub, then sync main locally
 git checkout main && git pull
 
-# 3. Push the tag, build the installers locally, and create the GitHub Release
+# 3. Push the tag, then build, sign and publish the GitHub Release
 git push origin vX.Y.Z
-# ...then follow "Cutting a release by hand" in docs/installers.md
+# ...then follow steps 4-8 of docs/release-process.md (installers + self-updating tarballs + signed manifest)
 
 # 4. Publish to npm
 git checkout vX.Y.Z
@@ -183,10 +183,13 @@ git checkout main && git pull        # main now includes the release commit
 git push origin v0.2.0               # push the tag created back in step 2
 ```
 
-Then build the native installers on your machine and create the release with generated notes and
-the binaries attached — the commands are in
-[installers.md → Cutting a release by hand](./installers.md#cutting-a-release-by-hand). Release
-notes come from merged PR titles (`--generate-notes`); there's no hand-maintained `CHANGELOG.md`.
+Then build the native installers and the self-updating tarballs on your machine, sign the update
+manifest, and create the release with generated notes and everything attached. The full checklist is
+[release-process.md](./release-process.md) (the one-off setup for the first self-updating release is
+[first-self-updating-release.md](./first-self-updating-release.md)); the underlying build commands
+are in [installers.md → Cutting a release by hand](./installers.md#cutting-a-release-by-hand).
+Release notes come from merged PR titles (`--generate-notes`); there's no hand-maintained
+`CHANGELOG.md`.
 
 The [Release Installers](../.github/workflows/release-installers.yml) workflow can do this in CI, but
 its automatic tag trigger is turned off to save Actions minutes (it can still be run manually; see

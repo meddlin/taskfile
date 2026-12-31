@@ -77,18 +77,25 @@ brew install dpkg                                  # one-time, only needed for t
 npm run installers -- --platform macos --arch all
 npm run installers -- --platform linux --arch all
 
-# 3. Check them (see "Checking a build" below), then write checksums
-(cd release && shasum -a 256 *.pkg *.deb > SHA256SUMS)   # add *.exe if you have one
+# 3. Build the self-updating tarballs and sign the update manifest (see "Self-updating install")
+npm run installers -- --platform macos --arch all --format tarball
+npm run installers -- --platform linux --arch all --format tarball
+npm run sign-release -- --key ~/secrets/taskfile-release-key.pem
 
-# 4. Create the release with generated notes and upload the binaries in one step
-gh release create vX.Y.Z --title "vX.Y.Z" --generate-notes release/*.pkg release/*.deb release/SHA256SUMS
+# 4. Check them (see "Checking a build" below), then write checksums
+(cd release && shasum -a 256 *.pkg *.deb *.tar.gz > SHA256SUMS)   # add *.exe if you have one
+
+# 5. Create the release with generated notes and upload everything in one step
+gh release create vX.Y.Z --title "vX.Y.Z" --generate-notes \
+  release/*.pkg release/*.deb release/*.tar.gz \
+  release/manifest.json release/manifest.json.sig release/SHA256SUMS scripts/install.sh
 ```
 
 Notes:
 
 - **Windows:** the `.exe` can only be built on a Windows machine with Inno Setup (see the table
   above). On Windows, run `npm run installers -- --platform windows` there, then copy the file into
-  `release/` before step 3 and add `release/*.exe` to the `gh release create` command (or upload it
+  `release/` before step 4 and add `release/*.exe` to the `gh release create` command (or upload it
   later with `gh release upload vX.Y.Z path\to\taskfile-X.Y.Z-windows-x64-setup.exe`). Skip it if you
   don't have a Windows machine; the release is valid without it, but the README and docs mention it.
 - **Pre-release:** add `--prerelease` to `gh release create` for tags like `v1.0.0-rc.1`.
@@ -155,6 +162,73 @@ Uninstall with `sudo apt remove taskfile`.
 prompt) and adds taskfile to your `PATH`; open a new terminal afterwards. Uninstall from
 *Settings → Apps*.
 
+## Self-updating install
+
+The recommended way to install on macOS and Linux. Everything lives under the user's home, so
+neither installing nor updating needs `sudo`:
+
+```bash
+curl -fsSL https://github.com/meddlin/taskfile/releases/latest/download/install.sh | sh
+```
+
+```
+~/.local/share/taskfile/
+  versions/0.2.2/{runtime,app}     one directory per installed version (same tree as the installers)
+  versions/0.3.0/{runtime,app}
+  current -> versions/0.3.0        symlink the launcher goes through
+~/.local/bin/taskfile              launcher: exec current/runtime/node current/app/dist/index.js
+```
+
+`install.sh` picks the package for your OS/arch from the release's `SHA256SUMS`, verifies the
+download against it, unpacks it into `versions/<v>` and points `current` at it. Override with
+`TASKFILE_VERSION`, `TASKFILE_INSTALL_DIR` and `TASKFILE_BIN_DIR` (see the header of
+[`scripts/install.sh`](../scripts/install.sh)). Add `~/.local/bin` to your `PATH` if it isn't there.
+To uninstall: `rm -rf ~/.local/share/taskfile ~/.local/bin/taskfile`.
+
+### Release signing (one-time setup)
+
+In-app updates trust a `manifest.json` (version plus a SHA-256 for each tarball) that carries an
+ed25519 signature, `manifest.json.sig`. The public key is compiled into the app
+([`src/signing.ts`](../src/signing.ts)), so a tampered release or a compromised download host can't
+pass; only whoever holds the private key can publish an update that installed apps will accept.
+
+```bash
+npm run keygen -- --out ~/secrets/taskfile-release-key.pem    # once
+git add src/signing.ts && git commit -m "Embed release signing public key"
+```
+
+- Keep the private key in a password manager. Losing it means installed apps can never be updated
+  in place again; leaking it lets someone else publish updates. Never commit it.
+- Do this **before** building the first release that should self-update: apps ship with whatever
+  key was embedded when they were built. `keygen` refuses to replace an embedded key without
+  `--force` for that reason.
+- For the CI workflow, add the key's contents as the repository secret `TASKFILE_SIGNING_KEY`;
+  without it the release still publishes but without a signed manifest.
+- `npm run sign-release` refuses to sign if the key doesn't match `src/signing.ts`.
+- This is separate from Apple code signing. These tarballs are not Mach-O binaries of ours: the
+  bundled Node.js is already signed by the Node.js project, and the launcher is a shell script, so
+  an Apple Developer ID isn't needed for this path (it is for notarizing the `.pkg`, below).
+
+## Updating from inside the app
+
+*Settings → Check for updates* asks the GitHub API for the latest (non-prerelease) release of
+`meddlin/taskfile` and compares its tag with the running version. What happens next depends on how
+this copy was installed (detected from where the running `node` lives, `src/install.ts`):
+
+| Install | Enter on an available update |
+| --- | --- |
+| **Self-updating** (`install.sh`) | Verifies the signed manifest, downloads the tarball, checks the hash the manifest lists, unpacks it into `versions/<new>`, switches `current`, and deletes versions other than the new one and the one running. Takes effect the next time taskfile starts. No `sudo`. |
+| **System package** (`.pkg`/`.deb`/`.exe`) | Downloads the installer to `~/.taskfile/updates/`, verifies it against `SHA256SUMS`, and shows the command to run after quitting (e.g. `sudo installer -pkg … -target /`). To switch to the self-updating install, remove the package and run `install.sh`. |
+| **npm / `npm run dev`** | Says to update with the package manager (`npm install -g @rushinglabs/taskfile`). |
+
+- Only `github.com/meddlin/taskfile/releases/download/…` URLs are fetched.
+- Nothing is checked in the background; the only network request is the one you trigger.
+- Old versions are removed, so there is no in-app rollback; to go back, run `install.sh` with
+  `TASKFILE_VERSION=<old>`.
+
+Code: `src/updater.ts` (check, download, verify, apply), `src/install.ts` (layout and switching),
+`src/signing.ts` (manifest verification), and the Updates row in `src/tui/SettingsPage.tsx`.
+
 ## Known limitations
 
 - **Installers are not code-signed or notarized.** macOS Gatekeeper will refuse to open a
@@ -162,7 +236,10 @@ prompt) and adds taskfile to your `PATH`; open a new terminal afterwards. Uninst
   Windows SmartScreen will show an "unrecognized app" warning. Fixing this needs an Apple Developer
   ID and a Windows code-signing certificate, wired into the workflow as secrets.
 - **No apt repository / Homebrew tap / winget manifest.** Installers are downloaded from the
-  GitHub Release manually; there is no auto-update.
+  GitHub Release manually. The [self-updating install](#self-updating-install) avoids this for
+  macOS and Linux; the system packages still need a manual install step after an in-app download.
+- **Windows has no self-updating install yet.** Replacing files under a running `node.exe` needs a
+  different approach; the `.exe` remains the only Windows option.
 - Windows on ARM uses the x64 build under emulation; Linux packages are `.deb` only (no `.rpm`).
 - The bundled Node.js is the user-visible runtime: Node.js security releases require a new taskfile
   release to reach installer users.

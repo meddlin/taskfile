@@ -18,6 +18,15 @@ rather than the `commands/*.ts` wrappers, since those `console.log`/`console.err
 corrupt Ink's full-screen render. Keybindings: arrows/`j`/`k` to navigate, `space`/`enter` to toggle
 done, `a` to add, `d`/`x` to delete (asks `y`/`n` to confirm), `q`/`Esc` to quit.
 
+`src/updater.ts` implements the in-app update flow behind the Settings page's "Check for updates" row, and
+branches on how the app was installed (`src/install.ts` `detectInstall`): self-updating installs
+(`scripts/install.sh`, layout `versions/<v>` + `current` symlink under `~/.local/share/taskfile`) verify the
+release's ed25519-signed `manifest.json` (`src/signing.ts`) and swap themselves in place; system packages
+download an installer to `~/.taskfile/updates/`, verify it against `SHA256SUMS`, and print the install command
+(the app never runs an installer); npm/dev runs just get a hint. Tests inject a fake `fetch`; never hit the
+network from tests. Release signing is set up with `npm run keygen` / `npm run sign-release` (see
+`docs/installers.md`).
+
 Native installers (macOS `.pkg`, Debian `.deb`, Windows `.exe`) are built by `scripts/installers/`
 (run `npm run installers`, output in the ignored `release/` directory) and, optionally, by
 `.github/workflows/release-installers.yml` (manual-dispatch only for now; the tag trigger is
