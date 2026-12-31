@@ -32,7 +32,7 @@ type FieldDescriptor =
       formatOption: (value: BackgroundColor) => string;
     };
 
-const VIEW_HINT = "↑/k ↓/j select · enter edit · space toggle · ←/→ nav focus · Tab lists · Ctrl+N new list · q quit";
+const VIEW_HINT = "↑/k ↓/j select · enter edit · space toggle · ←/→ nav focus · Tab switch · q quit";
 const EDIT_HINT = "enter save · esc cancel";
 
 const RETENTION_LABELS: Record<SnapshotRetention, string> = {
