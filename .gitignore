@@ -4,5 +4,9 @@ dist
 # Native installer build output
 release/
 
+# Copied from the repo root by the CLI's prepack script so the npm package includes them
+apps/cli/README.md
+apps/cli/LICENSE
+
 # Local data from docker compose
 taskfile-data/

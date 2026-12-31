@@ -17,6 +17,7 @@
     "dev": "tsx src/index.ts",
     "installers": "tsx scripts/installers/build.ts",
     "test": "vitest run",
+    "prepack": "cp ../../README.md ../../LICENSE .",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
