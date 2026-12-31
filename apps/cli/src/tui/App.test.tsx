@@ -578,6 +578,85 @@ describe("App", () => {
       unmount();
     });
 
+    describe("columns longer than the frame", () => {
+      // Renders the board in a terminal of `rows` rows. The testing library's stdout has no height
+      // of its own, so give it one and announce it like a real resize.
+      async function renderBoard(rows: number) {
+        const app = render(<App />);
+        async function resize(nextRows: number): Promise<void> {
+          Object.assign(app.stdout, { rows: nextRows });
+          app.stdout.emit("resize");
+          await delay();
+        }
+        await resize(rows);
+        return { ...app, resize };
+      }
+
+      function addCards(count: number): void {
+        for (let i = 1; i <= count; i++) addTask(`Card ${i}.`);
+      }
+
+      it("scrolls to the last card, counting what is hidden above and below", async () => {
+        addCards(20);
+        setStatus(addTask("Short").id, "todo");
+
+        const { stdin, lastFrame, unmount } = await renderBoard(24);
+        expect(lastFrame()).toContain("Backlog (20)");
+        expect(lastFrame()).toContain("#1 Card 1.");
+        expect(lastFrame()).not.toContain("Card 20.");
+        expect(lastFrame()).toMatch(/↓\d+ more/);
+        expect(lastFrame()!.match(/more/g)).toHaveLength(1); // none under the short column
+
+        await press(stdin, ...Array<string>(10).fill("j"));
+        expect(lastFrame()).toContain("#11 Card 11.");
+        expect(lastFrame()).toMatch(/↑\d+ ↓\d+ more/);
+
+        await press(stdin, ...Array<string>(9).fill("j"));
+        expect(lastFrame()).toContain("#20 Card 20.");
+        expect(lastFrame()).not.toContain("#1 Card 1.");
+        expect(lastFrame()).toMatch(/↑\d+ more/);
+        expect(lastFrame()).toContain("Backlog (20)");
+
+        unmount();
+      });
+
+      it("keeps the selected card in view when the terminal shrinks and when the new-card form opens", async () => {
+        addCards(20);
+
+        const { stdin, lastFrame, resize, unmount } = await renderBoard(40);
+        await press(stdin, ...Array<string>(12).fill("j"));
+        expect(lastFrame()).not.toContain("more"); // everything fits
+
+        await resize(24);
+        expect(lastFrame()).toContain("#13 Card 13.");
+        expect(lastFrame()).toMatch(/↑\d+ ↓\d+ more/);
+
+        await press(stdin, "a");
+        expect(lastFrame()).toContain("New card in Backlog");
+        expect(lastFrame()).toContain("#13 Card 13.");
+        expect(lastFrame()).toMatch(/↑\d+ ↓\d+ more/);
+
+        unmount();
+      });
+
+      it("follows a new card to the end of a long column, and stays filled after deleting it", async () => {
+        addCards(20);
+
+        const { stdin, lastFrame, unmount } = await renderBoard(24);
+        await press(stdin, "a", "\t", "Newest.", "\r");
+        expect(lastFrame()).toContain("Backlog (21)");
+        expect(lastFrame()).toContain("#21 Newest.");
+
+        await press(stdin, "d", "y");
+        expect(lastFrame()).toContain("Backlog (20)");
+        expect(lastFrame()).not.toContain("Newest.");
+        expect(lastFrame()).toContain("#20 Card 20.");
+        expect(lastFrame()).toMatch(/↑\d+ more/);
+
+        unmount();
+      });
+    });
+
     describe("card detail", () => {
       it("opens with enter to show the description and sub-items, and closes with esc", async () => {
         const parent = addTask("Fix login", null, { description: "Users get logged out." });

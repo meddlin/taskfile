@@ -79,7 +79,9 @@ CLI: `add <title> [-d text]`, `show <id>`, `edit <id> [--title] [--description]`
 `status <id> <status>`, `board`, `remove <id>`. TUI board page (`BoardPage.tsx`): `[`/`]` pick a column,
 `,`/`.` move a card, `a` opens the new-card form for the selected column, `d` deletes,
 `enter` opens the card detail (description, sub-items: `space` toggles, `s` adds, `x` deletes) and `e`
-edits. The edit form (`EditTaskModal.tsx`) has a multi-line description field (`MultilineInput.tsx`,
+edits. Each column (`BoardColumn.tsx`) measures its free rows and draws only the cards that fit around the
+selected one (`columnWindow.ts`), with a `↑3 ↓12 more` line when some are hidden.
+The edit form (`EditTaskModal.tsx`) has a multi-line description field (`MultilineInput.tsx`,
 pure editing logic in `textEditing.ts`): Enter adds a line break there, Tab changes field, Ctrl+S saves.
 
 Cards can be typed as an epic, story or issue (`tasks.type`, null for plain tasks; types and

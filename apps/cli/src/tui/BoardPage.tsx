@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { Box, Text, useApp, useInput } from "ink";
-import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus, subTaskProgress, type TaskStatus } from "../board.js";
+import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus, type TaskStatus } from "../board.js";
 import { isChecklistItemOf, labelTask } from "../hierarchy.js";
 import {
   addCard,
@@ -16,6 +16,7 @@ import {
   type Task,
 } from "../store.js";
 import { AddTaskInput } from "./AddTaskInput.js";
+import { BoardColumn } from "./BoardColumn.js";
 import { EDIT_HINT, EditTaskModal, cycleEditFocus, type EditFocus } from "./EditTaskModal.js";
 import { CARD_KINDS, NewCardModal, newCardFields, parentTypeOf, type CardKind, type NewCardField } from "./NewCardModal.js";
 import { theme } from "./theme.js";
@@ -44,14 +45,6 @@ function cycle<T>(options: readonly T[], current: T, delta: 1 | -1): T {
   return options[(index + delta + options.length) % options.length]!;
 }
 const CONFIRM_HINT = "y/enter confirm delete · n/esc cancel";
-
-export function cardLabel(task: Task, tasks: Task[]): string {
-  const { done, total } = subTaskProgress(tasks, task.id);
-  const priority = task.priority ? "★ " : "";
-  const description = task.description.length > 0 ? " ☰" : "";
-  const checklist = total > 0 ? ` [${done}/${total}]` : "";
-  return `#${task.id} ${priority}${labelTask(task)}${description}${checklist}`;
-}
 
 export function BoardPage({
   visible,
@@ -450,21 +443,13 @@ export function BoardPage({
         <>
           <Box flexDirection="row" flexGrow={1}>
             {TASK_STATUSES.map((status, index) => (
-              <Box key={status} flexDirection="column" width="25%" paddingRight={1}>
-                <Text bold color={index === column ? theme.accent : undefined}>
-                  {STATUS_LABELS[status]} ({columns[status].length})
-                </Text>
-                {columns[status].map((task, cardIndex) => (
-                  <Text
-                    key={task.id}
-                    wrap="truncate-end"
-                    inverse={index === column && cardIndex === selectedRow}
-                    strikethrough={status === "done"}
-                  >
-                    {cardLabel(task, tasks)}
-                  </Text>
-                ))}
-              </Box>
+              <BoardColumn
+                key={status}
+                status={status}
+                cards={columns[status]}
+                tasks={tasks}
+                selectedRow={index === column ? selectedRow : undefined}
+              />
             ))}
           </Box>
         </>
