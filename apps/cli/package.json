@@ -1,6 +1,6 @@
 {
   "name": "@rushinglabs/taskfile",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "A Kanban-style task board for the terminal, runnable via npx",
   "main": "./dist/index.js",
   "bin": {
