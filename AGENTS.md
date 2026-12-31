@@ -81,6 +81,8 @@ CLI: `add <title> [-d text]`, `show <id>`, `edit <id> [--title] [--description]`
 `enter` opens the card detail (description, sub-items: `space` toggles, `s` adds, `x` deletes) and `e`
 edits. Each column (`BoardColumn.tsx`) measures its free rows and draws only the cards that fit around the
 selected one (`columnWindow.ts`), with a `↑3 ↓12 more` line when some are hidden.
+The card detail (`CardDetail.tsx`) does the same when it is taller than the frame: the description, child
+cards and sub-items share the free rows (`shareRows.ts`) and the sub-items scroll to the selected one.
 The edit form (`EditTaskModal.tsx`) has a multi-line description field (`MultilineInput.tsx`,
 pure editing logic in `textEditing.ts`): Enter adds a line break there, Tab changes field, Ctrl+S saves.
 

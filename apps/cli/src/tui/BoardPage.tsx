@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { Box, Text, useApp, useInput } from "ink";
 import { STATUS_LABELS, TASK_STATUSES, groupByStatus, stepStatus, type TaskStatus } from "../board.js";
-import { isChecklistItemOf, labelTask } from "../hierarchy.js";
+import { isChecklistItemOf } from "../hierarchy.js";
 import {
   addCard,
   addTask,
@@ -17,9 +17,9 @@ import {
 } from "../store.js";
 import { AddTaskInput } from "./AddTaskInput.js";
 import { BoardColumn } from "./BoardColumn.js";
+import { CardDetail } from "./CardDetail.js";
 import { EDIT_HINT, EditTaskModal, cycleEditFocus, type EditFocus } from "./EditTaskModal.js";
 import { CARD_KINDS, NewCardModal, newCardFields, parentTypeOf, type CardKind, type NewCardField } from "./NewCardModal.js";
-import { theme } from "./theme.js";
 
 // "board" shows the columns; "detail" shows one card's title, description and sub-items.
 type Mode = "board" | "detail" | "add" | "add-subtask" | "edit" | "confirm-delete";
@@ -395,50 +395,18 @@ export function BoardPage({
 
   const showDetail = open && (mode === "detail" || mode === "add-subtask" || (mode === "confirm-delete" && returnMode === "detail"));
 
+  // An open card takes only the free rows (zero flexBasis), however tall it is, so it can't squash
+  // the frame around it.
   return (
-    <Box flexDirection="column" flexGrow={1}>
+    <Box flexDirection="column" flexGrow={1} flexBasis={showDetail ? 0 : undefined}>
       {showDetail ? (
-        <Box flexDirection="column">
-          <Text bold>
-            #{open.id} {open.text}
-            {open.priority ? <Text color={theme.accent}> ★</Text> : null}
-          </Text>
-          <Text dimColor>
-            {open.type ? `${open.type} · ` : ""}
-            {STATUS_LABELS[open.status]}
-            {openParent ? ` · under #${openParent.id} ${labelTask(openParent)}` : ""}
-          </Text>
-          <Box marginTop={1}>
-            {open.description.length > 0 ? (
-              <Text>{open.description}</Text>
-            ) : (
-              <Text dimColor>No description. Press e to add one.</Text>
-            )}
-          </Box>
-          {childCards.length > 0 && (
-            <Box marginTop={1} flexDirection="column">
-              <Text bold>
-                {open.type === "epic" ? "Stories" : "Issues"} ({childCards.filter((task) => task.done).length}/{childCards.length})
-              </Text>
-              {childCards.map((task) => (
-                <Text key={task.id} dimColor={task.done} strikethrough={task.done}>
-                  {`#${task.id} ${labelTask(task)} [${STATUS_LABELS[task.status]}]`}
-                </Text>
-              ))}
-            </Box>
-          )}
-          <Box marginTop={1} flexDirection="column">
-            <Text bold>
-              Sub-items ({subTasks.filter((task) => task.done).length}/{subTasks.length})
-            </Text>
-            {subTasks.length === 0 && <Text dimColor>None. Press s to add one.</Text>}
-            {subTasks.map((task, index) => (
-              <Text key={task.id} inverse={index === selectedSubRow} strikethrough={task.done}>
-                {`${task.done ? "[x]" : "[ ]"} #${task.id} ${task.text}`}
-              </Text>
-            ))}
-          </Box>
-        </Box>
+        <CardDetail
+          card={open}
+          parent={openParent}
+          childCards={childCards}
+          subTasks={subTasks}
+          selectedSubRow={selectedSubRow}
+        />
       ) : (
         <>
           <Box flexDirection="row" flexGrow={1}>
@@ -454,7 +422,11 @@ export function BoardPage({
           </Box>
         </>
       )}
-      {mode === "confirm-delete" && pendingDelete && <Text>Delete "{pendingDelete.text}"? (y/n)</Text>}
+      {mode === "confirm-delete" && pendingDelete && (
+        <Box flexShrink={0}>
+          <Text>Delete "{pendingDelete.text}"? (y/n)</Text>
+        </Box>
+      )}
       {mode === "add" && draft && (
         <NewCardModal
           focus={draft.focus}
@@ -468,15 +440,17 @@ export function BoardPage({
         />
       )}
       {mode === "add-subtask" && open && (
-        <AddTaskInput
-          label="New sub-item: "
-          onSubmit={(text) => {
-            addTask(text, open.id);
-            const next = reload();
-            setSubRow(next.filter((task) => isChecklistItemOf(task, open.id)).length - 1);
-            setMode("detail");
-          }}
-        />
+        <Box flexDirection="column" flexShrink={0}>
+          <AddTaskInput
+            label="New sub-item: "
+            onSubmit={(text) => {
+              addTask(text, open.id);
+              const next = reload();
+              setSubRow(next.filter((task) => isChecklistItemOf(task, open.id)).length - 1);
+              setMode("detail");
+            }}
+          />
+        </Box>
       )}
     </Box>
   );

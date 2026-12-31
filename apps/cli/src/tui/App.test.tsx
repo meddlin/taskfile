@@ -5,7 +5,7 @@ import * as path from "path";
 import { PNG } from "pngjs";
 import { render } from "ink-testing-library";
 import { App } from "./App.js";
-import { addCard, addTask, getDb, getTask, loadBoardTasks, loadSubTasks, setStatus, toggleTask } from "../store.js";
+import { addCard, addTask, getDb, getTask, loadBoardTasks, loadSubTasks, setStatus, toggleTask, updateTask } from "../store.js";
 import { loadSettings, saveSettings } from "../settings.js";
 import { captureSnapshot, listSnapshots } from "../snapshots.js";
 
@@ -37,6 +37,19 @@ const RIGHT = "\x1B[C";
 const UP = "\x1B[A";
 const DOWN = "\x1B[B";
 const SHIFT_TAB = "\x1B[Z";
+
+// Renders the board in a terminal of `rows` rows. The testing library's stdout has no height
+// of its own, so give it one and announce it like a real resize.
+async function renderBoard(rows: number) {
+  const app = render(<App />);
+  async function resize(nextRows: number): Promise<void> {
+    Object.assign(app.stdout, { rows: nextRows });
+    app.stdout.emit("resize");
+    await delay();
+  }
+  await resize(rows);
+  return { ...app, resize };
+}
 
 function task(text: string) {
   return loadBoardTasks().find((t) => t.text === text);
@@ -579,19 +592,6 @@ describe("App", () => {
     });
 
     describe("columns longer than the frame", () => {
-      // Renders the board in a terminal of `rows` rows. The testing library's stdout has no height
-      // of its own, so give it one and announce it like a real resize.
-      async function renderBoard(rows: number) {
-        const app = render(<App />);
-        async function resize(nextRows: number): Promise<void> {
-          Object.assign(app.stdout, { rows: nextRows });
-          app.stdout.emit("resize");
-          await delay();
-        }
-        await resize(rows);
-        return { ...app, resize };
-      }
-
       function addCards(count: number): void {
         for (let i = 1; i <= count; i++) addTask(`Card ${i}.`);
       }
@@ -766,6 +766,84 @@ describe("App", () => {
         expect(lastFrame()).toContain("To-do (0)");
 
         unmount();
+      });
+
+      describe("taller than the frame", () => {
+        const LONG_DESCRIPTION = Array.from({ length: 14 }, (_, i) => `Line ${i + 1}.`).join("\n");
+
+        function addItems(parentId: number, count: number): void {
+          for (let i = 1; i <= count; i++) addTask(`Item ${i}.`, parentId);
+        }
+
+        // The frame's own rows are the first to be squashed when the card overflows.
+        function expectIntact(frame: string, ...lines: string[]): void {
+          const rows = frame.split("\n").map((row) => row.split("│")[2]?.trim());
+          expect(frame).toContain("Taskfile");
+          for (const line of lines) expect(rows).toContain(line);
+        }
+
+        it("scrolls to the selected sub-item, also after a resize, counting what is hidden", async () => {
+          addItems(addTask("Parent").id, 20);
+
+          const { stdin, lastFrame, resize, unmount } = await renderBoard(24);
+          await press(stdin, "\r");
+          expectIntact(lastFrame()!, "#1 Parent", "Backlog", "Sub-items (0/20)", "[ ] #2 Item 1.", "[ ] #3 Item 2.");
+          expect(lastFrame()).toMatch(/ ↓\d+ more/);
+
+          await press(stdin, ...Array<string>(14).fill("j"));
+          expectIntact(lastFrame()!, "#1 Parent", "Backlog", "Sub-items (0/20)", "[ ] #16 Item 15.");
+          expect(lastFrame()).toMatch(/↑\d+ ↓\d+ more/);
+
+          await resize(18);
+          expectIntact(lastFrame()!, "#1 Parent", "Backlog", "Sub-items (0/20)", "[ ] #16 Item 15.");
+
+          await resize(60);
+          expectIntact(lastFrame()!, "[ ] #2 Item 1.", "[ ] #16 Item 15.", "[ ] #21 Item 20.");
+          expect(lastFrame()).not.toContain("more");
+
+          unmount();
+        });
+
+        it("keeps every heading and the selection with a long description, many stories and a prompt open", async () => {
+          const epic = addCard({ text: "Launch", type: "epic", parentId: null, status: "backlog" });
+          if (epic.status !== "ok") throw new Error("could not add the epic");
+          updateTask(epic.task.id, "Launch", LONG_DESCRIPTION);
+          for (let i = 1; i <= 12; i++) {
+            addCard({ text: `Story ${i}.`, type: "story", parentId: epic.task.id, status: "backlog" });
+          }
+          addItems(epic.task.id, 15);
+          const intact = ["#1 Launch", "epic · Backlog", "Line 1.", "Stories (0/12)", "Sub-items (0/15)", "[ ] #21 Item 8."];
+
+          const { stdin, lastFrame, unmount } = await renderBoard(24);
+          await press(stdin, "\r", ...Array<string>(7).fill("j"));
+          expectIntact(lastFrame()!, ...intact);
+          expect(lastFrame()!.match(/more/g)).toHaveLength(3); // description, stories and sub-items
+
+          await press(stdin, "x");
+          expectIntact(lastFrame()!, ...intact, 'Delete "Item 8."? (y/n)');
+
+          await press(stdin, "n", "s");
+          expectIntact(lastFrame()!, ...intact, "New sub-item:");
+
+          await press(stdin, "Newest.", "\r");
+          expectIntact(lastFrame()!, "#1 Launch", "Stories (0/12)", "Sub-items (0/16)", "[ ] #29 Newest.");
+
+          unmount();
+        });
+
+        it("wraps long sub-items while the card fits, with the prompt right under them", async () => {
+          const parent = addTask("Parent");
+          addTask(`${"word ".repeat(15)}end.`, parent.id);
+
+          const { stdin, lastFrame, unmount } = await renderBoard(24);
+          await press(stdin, "\r", "s");
+          const rows = lastFrame()!.split("\n").map((row) => row.split("│")[2]?.trim());
+          const lastItemRow = rows.findIndex((row) => row?.endsWith("end."));
+          expect(rows[lastItemRow - 1]).toMatch(/^\[ \] #2 word/);
+          expect(rows[lastItemRow + 1]).toBe("New sub-item:");
+
+          unmount();
+        });
       });
     });
 

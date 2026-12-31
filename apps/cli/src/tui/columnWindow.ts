@@ -21,6 +21,6 @@ export function columnWindow(total: number, selected: number, rows: number): Col
 }
 
 // The "more" line under a scrolled column, short enough for a column in an 80-column terminal.
-export function moreLabel({ above, below }: ColumnWindow): string {
+export function moreLabel({ above, below }: Pick<ColumnWindow, "above" | "below">): string {
   return [above > 0 ? `↑${above}` : "", below > 0 ? `↓${below}` : "", "more"].filter(Boolean).join(" ");
 }
