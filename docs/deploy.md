@@ -5,6 +5,10 @@ it's installable via `npx @rushinglabs/taskfile`. The process below is manual by
 right now is a process that's *repeatable and correct*, not fully automated. See
 [Future: automating this in CI](#future-automating-this-in-ci) for where this is headed later.
 
+Run every command from the repository root. The CLI is one workspace (`apps/cli`) of a monorepo whose
+root `package.json` is private and has no version, so the npm commands name the workspace with
+`-w @rushinglabs/taskfile`; without it they act on the root package instead.
+
 ## Quick Reference
 
 Already done this before and just need the commands? Replace `vX.Y.Z` with the real version
@@ -12,25 +16,28 @@ throughout (e.g. `v0.2.0`), and see [Release Process](#release-process) below fo
 does and why.
 
 ```bash
-# 1. Version bump PR
-git checkout main && git pull
+# 1. Version bump merge request (needs npm 11 or newer)
+git checkout main && git pull gitlab main
 git checkout -b release/vX.Y.Z
-npm version minor -m "chore: release v%s"   # patch|minor|major
-git push -u origin release/vX.Y.Z
-gh pr create --title "chore: release vX.Y.Z" --body "..."
+npm version X.Y.Z -w @rushinglabs/taskfile   # only edits files: no commit, no tag
+git commit -am "chore: release vX.Y.Z"
+git push -u gitlab release/vX.Y.Z            # then open a merge request on GitLab
 
-# 2. Merge the PR on GitHub, then sync main locally
-git checkout main && git pull
+# 2. Merge it on GitLab, then sync main locally
+git checkout main && git pull gitlab main
 
-# 3. Push the tag, build the installers locally, and create the GitHub Release
+# 3. Tag main, build the installers locally, and create the GitHub Release
+git tag -a vX.Y.Z -m "chore: release vX.Y.Z"
+git push gitlab vX.Y.Z
 git push origin vX.Y.Z
 # ...then follow "Cutting a release by hand" in docs/installers.md
 
 # 4. Publish to npm
 git checkout vX.Y.Z
+rm -rf apps/cli/dist
 npm ci
-npm publish --dry-run --access public
-npm publish --access public
+npm publish --dry-run -w @rushinglabs/taskfile
+npm publish -w @rushinglabs/taskfile
 git checkout main
 
 # 5. Verify
@@ -63,7 +70,7 @@ These only need to happen once, before your first release:
 4. **Authenticate this machine to npm**: run `npm login` and confirm it worked with `npm whoami`.
 5. **Confirm `gh` is authenticated** for creating GitHub Releases: `gh auth status`.
 
-`LICENSE` and `package.json`'s `publishConfig.access` are already set up in this repo — you don't
+`LICENSE` and `publishConfig.access` in `apps/cli/package.json` are already set up in this repo — you don't
 need to touch either as part of your first release.
 
 ## Key Concepts
@@ -72,7 +79,7 @@ need to touch either as part of your first release.
 
 `@rushinglabs/taskfile` is a *scoped* package (the `@rushinglabs/` prefix). npm defaults every
 scoped package to `restricted` (private) visibility, and publishing a restricted package requires a
-paid plan. Since we want this public and free, `package.json` sets:
+paid plan. Since we want this public and free, `apps/cli/package.json` sets:
 
 ```json
 "publishConfig": { "access": "public" }
@@ -91,17 +98,18 @@ Standard [semver](https://semver.org/): `MAJOR.MINOR.PATCH`.
 - **minor** — backward-compatible additions, e.g. a new command or flag (`0.1.0` → `0.2.0`)
 - **major** — breaking changes to CLI flags, output format, or behavior a script might depend on
 
-The package currently sits at `0.1.0` and has never been published. We're staying on the `0.x` line
-for the first publish (bumping to `0.2.0`) rather than jumping to `1.0.0` — `0.x` is semver's own
-signal that the CLI's interface may still shift.
+The package is still on the `0.x` line, semver's own signal that the CLI's interface may shift. Until
+`1.0.0`, a breaking change such as a removed command goes into a **minor** release (`0.2.3` → `0.3.0`)
+and is called out in the release notes.
 
 ### `npm version` vs. git tags vs. npm dist-tags
 
 These three all involve the word "tag" but are different things:
 
-- **`npm version <patch|minor|major>`** is a local command. It edits `package.json` and
-  `package-lock.json`, commits that change, and creates a local **git tag** (`vX.Y.Z` by default).
-  Nothing is pushed or published by this command alone.
+- **`npm version <X.Y.Z> -w @rushinglabs/taskfile`** is a local command. It edits
+  `apps/cli/package.json` and that workspace's entry in the root `package-lock.json`, and nothing else:
+  for a workspace, npm makes **no commit and no git tag**, so you do both yourself. Run without `-w`, it
+  versions the private root package instead, and commits and tags that wrong version.
 - **git tag** (`vX.Y.Z`) is a marker on a specific commit in the repo's history. This is what a
   GitHub Release is built from.
 - **npm dist-tag** (e.g. `latest`) is a *registry-side* pointer that decides what
@@ -115,17 +123,20 @@ These three all involve the word "tag" but are different things:
 
 ### What `npm publish` actually does here
 
-1. Runs the `prepublishOnly` script (`npm run build`, i.e. `tsc`), which produces `dist/`. This is
-   why you don't need to build manually before publishing — but it also means publishing only makes
-   sense from a clean checkout of the exact commit you intend to ship (see
-   [step 5](#5-publish-to-npm) below).
-2. Packs everything listed in `package.json`'s `files` field (`dist/`) plus the files npm always
-   includes regardless of `files` — `package.json`, `README.md`, and `LICENSE` — into a tarball, and
-   uploads it to the registry.
-3. Publishes are **immutable per version** — you cannot overwrite `0.2.0` once it's published. You
+1. Runs the `prepublishOnly` script (`npm run build`, i.e. `tsc`), which produces `apps/cli/dist/`.
+   This is why you don't need to build manually before publishing — but it also means publishing only
+   makes sense from a clean checkout of the exact commit you intend to ship (see
+   [step 5](#5-publish-to-npm) below). `tsc` never deletes old output, so files left in `dist/` by an
+   earlier version would be published too; that's why step 5 removes it first.
+2. Runs the `prepack` script, which copies `README.md` and `LICENSE` from the repository root into
+   `apps/cli` (git-ignored there). npm only looks for them in the package's own directory.
+3. Packs everything listed in the `files` field of `apps/cli/package.json` (`dist/`) plus the files npm
+   always includes regardless of `files` — `package.json`, `README.md`, and `LICENSE` — into a tarball,
+   and uploads it to the registry.
+4. Publishes are **immutable per version** — you cannot overwrite `0.2.0` once it's published. You
    can only publish a new version, or `npm unpublish` within npm's 72-hour window (see
    [Troubleshooting](#troubleshooting)).
-4. Authentication comes from `npm login`, which stores a token in your local `~/.npmrc`. Check who
+5. Authentication comes from `npm login`, which stores a token in your local `~/.npmrc`. Check who
    you're logged in as with `npm whoami`.
 
 Note: `npm publish --provenance` (a Sigstore-backed attestation that ties a published package back
@@ -135,26 +146,33 @@ Actions. It's not usable from a local, manual publish — see
 
 ## Release Process
 
-Each release follows the same six steps. Replace `X.Y.Z` with the real version throughout — for the
-first release that's `0.2.0`.
+Each release follows the same six steps. Replace `X.Y.Z` with the real version throughout.
+
+`gitlab` and `origin` below are the git remotes for GitLab and GitHub. Changes are merged on GitLab,
+which mirrors its `main` to GitHub; releases, installers and issues live on GitHub. Don't merge the
+release on GitHub, or the two `main` branches diverge.
 
 ### 1. Decide the version bump
 
 Apply the semver rules above to decide patch/minor/major.
 
 The CLI's `--version` output ([`apps/cli/src/index.ts`](../apps/cli/src/index.ts)) reads the version from
-`package.json` at runtime, so it always matches whatever `npm version` just set — no separate file
-to remember to update.
+`apps/cli/package.json` at runtime, so it always matches whatever `npm version` just set — no separate
+file to remember to update.
 
-### 2. Open a version-bump PR
+### 2. Open a version-bump merge request
 
 ```bash
-git checkout main && git pull
-git checkout -b release/v0.2.0
-npm version minor -m "chore: release v%s"   # edits package.json + lockfile, commits, tags locally as v0.2.0
-git push -u origin release/v0.2.0            # push the branch only — do NOT push the tag yet
-gh pr create --title "chore: release v0.2.0" --body "..."
+git checkout main && git pull gitlab main
+git checkout -b release/vX.Y.Z
+npm version X.Y.Z -w @rushinglabs/taskfile
+git diff                                     # one version line in each of apps/cli/package.json and package-lock.json
+git commit -am "chore: release vX.Y.Z"
+git push -u gitlab release/vX.Y.Z            # then open a merge request on GitLab
 ```
+
+Use npm 11 or newer (`npm --version`; Node.js 24 comes with it). npm 10 rewrites unrelated parts of
+the lockfile. Without upgrading, `npx npm@11 version X.Y.Z -w @rushinglabs/taskfile` does the same.
 
 Follow [AGENTS.md](../AGENTS.md)'s existing PR guidance for the description. In addition to that,
 include:
@@ -163,30 +181,30 @@ include:
 - A summary of what's shipping since the last release, e.g.:
 
   ```bash
-  git log v0.1.0..HEAD --oneline
+  git log v0.2.3..HEAD --oneline -- apps/cli   # the previous release's tag
   ```
 
-### 3. Merge the PR
+### 3. Merge it
 
-Merge normally. `main` has no branch protection requiring review, but give it a self-review pass
-before merging anyway — a release PR is a bad place for a typo to slip through.
-
-This repo merges via merge commits (not squash), so the commit `npm version` created — and the
-local `v0.2.0` tag pointing at it — remain valid ancestors of `main` after the merge. (If this repo
-ever switches to squash-merge, the tag would need to be re-created against `main`'s tip after
-merging instead of before.)
+Merge on GitLab, and give it a self-review pass first — a release is a bad place for a typo to slip
+through. Finish this step before tagging or publishing: `v0.2.3` was tagged and published from a branch
+that was never merged, which left `main` on the previous version.
 
 ### 4. Tag the release and create a GitHub Release with installers
 
 ```bash
-git checkout main && git pull        # main now includes the release commit
-git push origin v0.2.0               # push the tag created back in step 2
+git checkout main && git pull gitlab main             # main now includes the release commit
+node -p "require('./apps/cli/package.json').version"  # must print X.Y.Z
+git tag -a vX.Y.Z -m "chore: release vX.Y.Z"
+git push gitlab vX.Y.Z
+git push origin vX.Y.Z
 ```
 
-Then build the native installers on your machine and create the release with generated notes and
+Then write the release notes, build the native installers on your machine and create the release with
 the binaries attached — the commands are in
-[installers.md → Cutting a release by hand](./installers.md#cutting-a-release-by-hand). Release
-notes come from merged PR titles (`--generate-notes`); there's no hand-maintained `CHANGELOG.md`.
+[installers.md → Cutting a release by hand](./installers.md#cutting-a-release-by-hand). Write the notes
+by hand: GitHub's `--generate-notes` only knows pull requests merged on GitHub, so it misses everything
+merged on GitLab, and it lists web and desktop changes too. There's no hand-maintained `CHANGELOG.md`.
 
 The [Release Installers](../.github/workflows/release-installers.yml) workflow can do this in CI, but
 its automatic tag trigger is turned off to save Actions minutes (it can still be run manually; see
@@ -197,16 +215,17 @@ Publishing to npm (next step) is manual and independent of the installers.
 ### 5. Publish to npm
 
 ```bash
-git checkout v0.2.0                      # publish exactly what's tagged, not whatever's in your working tree
+git checkout vX.Y.Z                              # publish exactly what's tagged, not whatever's in your working tree
+rm -rf apps/cli/dist                             # tsc doesn't remove output from deleted source files
 npm ci
-npm publish --dry-run --access public    # sanity check: lists exactly what would be published
-npm publish --access public
+npm publish --dry-run -w @rushinglabs/taskfile   # sanity check: lists exactly what would be published
+npm publish -w @rushinglabs/taskfile
 git checkout main
 ```
 
 The `--dry-run` first is worth doing every time — it shows you the full file list and package size
-before anything actually goes to the registry. `--access public` is redundant with
-`publishConfig.access` in `package.json`, but harmless to keep explicit.
+before anything actually goes to the registry. Expect `README.md`, `LICENSE`, `package.json` and
+`dist/`, with no test files. Without `-w`, npm tries the root package and stops with an error.
 
 ### 6. Verify
 
@@ -218,19 +237,20 @@ npx @rushinglabs/taskfile@latest board
 ```
 
 The `--version` check confirms both that the published package resolves via `npx` and that it
-reports the correct version, since that value is read from `package.json` at runtime.
+reports the correct version, since that value is read from `package.json` at runtime. `board` opens
+your real `~/.taskfile` database; prefix it with `HOME=$(mktemp -d)` for a throwaway one.
 
 ## Troubleshooting
 
 **Before publishing:**
 
 - **`402` / "You must sign up for private packages"** — you forgot `--access public` and
-  `publishConfig.access` isn't set (shouldn't happen now that it's in `package.json`, but relevant
-  if that ever gets removed).
+  `publishConfig.access` isn't set (shouldn't happen now that it's in `apps/cli/package.json`, but
+  relevant if that ever gets removed).
 - **`403` / "you do not have permission to publish"** — you're not a member of the `rushinglabs` npm
   org. This is unrelated to GitHub repo access; see [Prerequisites](#prerequisites-one-time-setup).
-- **"You cannot publish over the previously published version"** — the version in `package.json`
-  wasn't actually bumped, or you're publishing from the wrong checkout.
+- **"You cannot publish over the previously published version"** — the version in
+  `apps/cli/package.json` wasn't actually bumped, or you're publishing from the wrong checkout.
 - **`ENEEDAUTH`** — run `npm login` again; your local token expired or was never set.
 - **OTP prompt** — if 2FA is set to require it on writes, pass it directly:
   `npm publish --otp=123456`.
@@ -271,4 +291,4 @@ pointer for later, not a description of anything that exists today.
 
 - [AGENTS.md](../AGENTS.md) — commit message style and PR content expectations referenced above.
 - [docs/index.md](./index.md) — feature/roadmap checklist, including the "Deploy to NPM" item this
-  doc fulfills.
+  doc covers.

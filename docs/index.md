@@ -41,8 +41,8 @@ UI
 CI/CD
 
 - [x] Run unit tests on every PR
-- [] Deploy to NPM (see [docs/deploy.md](./deploy.md))
-    - [] Make the project available to install via `npx`
+- [x] Deploy to NPM (see [docs/deploy.md](./deploy.md))
+    - [x] Make the project available to install via `npx` (`npx @rushinglabs/taskfile`)
 
 - [x] Native installers: macOS `.pkg`, Debian `.deb`, Windows `.exe` (see [docs/installers.md](./installers.md))
     - [x] Script to build them locally (`npm run installers`)
